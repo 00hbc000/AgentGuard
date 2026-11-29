@@ -24,9 +24,8 @@ Scan buttons: **Static only** = Part 1 only. **Static + dynamic** = Part 1 + Par
 ```bash
 cd ~/AgentGuard
 git status --short                  # local edits are fine; the next step only fast-forwards
-git fetch origin arena/969bc471-agentguard
-git switch test/sandbox-e2e         # the branch you already created
-git merge --ff-only FETCH_HEAD      # fast-forward onto the new commit
+git switch main
+git pull --ff-only                  # fast-forward to the latest commit
 git log --oneline -3
 ```
 

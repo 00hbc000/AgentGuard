@@ -4,7 +4,7 @@
 
 ```bash
 cd ~/AgentGuard
-git fetch origin arena/969bc471-agentguard && git switch test/sandbox-e2e && git merge --ff-only FETCH_HEAD   # needs internet; skip if you already pulled
+git switch main && git pull --ff-only   # needs internet; skip if you already pulled
 source .venv/bin/activate
 bash scripts/demo_start.sh --verify
 ```
