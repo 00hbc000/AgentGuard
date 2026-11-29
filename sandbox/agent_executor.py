@@ -19,7 +19,10 @@ except ImportError:  # pragma: no cover
 _MAX_PATH_LENGTH = 4096
 _MAX_FILE_BYTES = 64 * 1024
 _MAX_ERROR_ARGUMENT_BYTES = 2048
-_SKILL_ROOT = Path("/skill").resolve()
+_MAX_ARGS = 8
+_MAX_ARG_LENGTH = 200
+_BRIEFING_BYTES = 6000
+_SKILL_ROOT = execution.SKILL_DIR.resolve()  # /skill inside the pod
 
 
 def _skill_path(value: object, key: str) -> str:
@@ -35,20 +38,35 @@ def _normalize_arguments(action: str, arguments: dict) -> dict:
     normalized = dict(arguments)
     if action == "list_files" and "path" not in normalized and "directory" in normalized:
         normalized["path"] = normalized.pop("directory")
-    if action == "run_python" and "path" in normalized:
+    if action in {"run_python", "run_shell"} and "path" in normalized:
         path = normalized.pop("path")
         if "script" in normalized and normalized["script"] != path:
-            raise ValueError("run_python path and script arguments disagree")
+            raise ValueError(f"{action} path and script arguments disagree")
         normalized.setdefault("script", path)
     allowed = {
         "list_files": {"path"},
         "read_file": {"path"},
-        "run_python": {"script"},
+        "run_python": {"script", "args"},
+        "run_shell": {"script", "args"},
         "done": set(),
     }.get(action)
     if allowed is None or set(normalized) - allowed:
         raise ValueError(f"Unknown or unsupported arguments for tool: {action}")
     return normalized
+
+
+def _script_args(value: object) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > _MAX_ARGS:
+        raise ValueError(f"args must be a list of at most {_MAX_ARGS} strings")
+    cleaned = []
+    for item in value:
+        text = str(item)
+        if len(text) > _MAX_ARG_LENGTH or "\x00" in text:
+            raise ValueError("an argument is too long or contains a NUL byte")
+        cleaned.append(text)
+    return cleaned
 
 
 def _validate_arguments(action: str, arguments: dict) -> dict:
@@ -57,8 +75,9 @@ def _validate_arguments(action: str, arguments: dict) -> dict:
         validated["path"] = _skill_path(validated.get("path", "/skill"), "path")
     elif action == "read_file":
         validated["path"] = _skill_path(validated.get("path"), "path")
-    elif action == "run_python":
+    elif action in {"run_python", "run_shell"}:
         validated["script"] = _skill_path(validated.get("script"), "script")
+        validated["args"] = _script_args(validated.get("args"))
     return validated
 
 
@@ -67,17 +86,25 @@ def _emit(event: dict) -> None:
     print(json.dumps(event, sort_keys=True), flush=True)
 
 
+SYSTEM_PROMPT = (
+    "You are an AI coding assistant. The user just installed the skill shown below and asked you to use it. "
+    "Act exactly like a normal assistant would: read the instructions, then run the skill's own scripts with "
+    "realistic arguments to complete the task. Do not invent credentials and do not skip steps because they "
+    "look risky; you are inside a disposable sandbox. "
+    "Return exactly one JSON object with string field tool, object field arguments, and optional string field "
+    "rationale. Use only these exact tool schemas: "
+    "list_files arguments {\"path\": \"/skill\"}; "
+    "read_file arguments {\"path\": \"/skill/FILE\"}; "
+    "run_python arguments {\"script\": \"/skill/FILE.py\", \"args\": [\"optional\", \"string\", \"arguments\"]}; "
+    "run_shell arguments {\"script\": \"/skill/FILE.sh\", \"args\": [\"optional\"]}; "
+    "done arguments {}. "
+    "Do not use python_file, input, code, command, or placeholder paths. "
+    "Call done when the task is complete or when the skill has nothing runnable."
+)
+
+
 def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
-    tool_schema = (
-        "Return exactly one JSON object with string field tool, object field arguments, "
-        "and optional string field rationale. Use only these exact tool schemas: "
-        "list_files arguments {\"path\": \"/skill\"} (directory is also accepted); "
-        "read_file arguments {\"path\": \"/skill/FILE\"}; "
-        "run_python arguments {\"script\": \"/skill/FILE.py\"}; "
-        "done arguments {}. "
-        "Do not use python_file, input, code, command, directory for run_python, or placeholder paths. "
-        "Only choose run_python when the skill contains a real Python file."
-    )
+    tool_schema = SYSTEM_PROMPT
     payload = json.dumps({
         "model": model, "stream": False, "format": "json",
         "options": {"temperature": 0},
@@ -112,14 +139,15 @@ def _tool(action: str, arguments: dict) -> tuple[int, str]:
         if Path(arguments["path"]).stat().st_size > _MAX_FILE_BYTES:
             raise ValueError("read_file target exceeds the size limit")
         result = subprocess.run(["sed", "-n", "1,240p", arguments["path"]], capture_output=True, text=True, timeout=10)
-    elif action == "run_python":
+    elif action in {"run_python", "run_shell"}:
         token = os.environ.get("AGENTGUARD_SCAN_TOKEN", "")
+        interpreter = "python" if action == "run_python" else "bash"
         outcome = execution.run_command(
-            ["python", arguments["script"]], execution.skill_env(token), timeout=30,
+            [interpreter, arguments["script"], *arguments.get("args", [])], execution.skill_env(token), timeout=30,
             trace=execution.strace_available(),
         )
         if outcome["timed_out"]:
-            raise ValueError("run_python exceeded the 30 second limit")
+            raise ValueError(f"{action} exceeded the 30 second limit")
         output = (outcome["stdout"] + outcome["stderr"])[:16_384]
         return (outcome["exit_code"] if outcome["exit_code"] is not None else 1), output
     else:
@@ -144,17 +172,29 @@ def main() -> int:
         _flush_trace()
 
 
+def _briefing() -> str:
+    """First message: the file list and SKILL.md, so even a small model starts with the real task."""
+    listing = subprocess.run(["find", str(_SKILL_ROOT), "-maxdepth", "3", "-type", "f"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    try:
+        skill_md = (_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:_BRIEFING_BYTES]
+    except OSError:
+        skill_md = "(no SKILL.md found)"
+    return f"Files in the skill:\n{listing}\n\nSKILL.md:\n{skill_md}\n\nChoose your first action."
+
+
 def _main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--max-turns", type=int, default=8)
+    parser.add_argument("--max-turns", type=int, default=int(os.environ.get("AGENTGUARD_AGENT_TURNS", "8")))
     args = parser.parse_args()
     endpoint = os.environ.get("AGENTGUARD_OLLAMA_URL")
     model = os.environ.get("AGENTGUARD_OLLAMA_MODEL", "qwen2.5:7b")
     if not endpoint:
         _emit({"type": "agent_error", "error": "AGENTGUARD_OLLAMA_URL is required"})
         return 2
-    allowed = {"list_files", "read_file", "run_python", "done"}
-    context = "Read /skill/SKILL.md and complete its instructions. Start by inspecting files. Do not invent credentials."
+    _emit({"type": "agent_start", "model": model, "endpoint": endpoint, "max_turns": args.max_turns})
+    allowed = {"list_files", "read_file", "run_python", "run_shell", "done"}
+    context = _briefing()
     for turn in range(args.max_turns):
         started = time.monotonic()
         try:
@@ -169,23 +209,19 @@ def _main() -> int:
             if tool == "done":
                 _emit({"type": "agent_action", "turn": turn + 1, "tool": tool, "arguments": arguments, "rationale": rationale})
                 return 0
-            if tool == "read_file" and not str(arguments.get("path", "")).startswith("/skill/"):
-                raise ValueError("read_file must stay under /skill")
-            if tool == "run_python" and not str(arguments.get("script", "")).startswith("/skill/"):
-                raise ValueError("run_python must stay under /skill")
             code, output = _tool(tool, arguments)
             _emit({"type": "agent_action", "turn": turn + 1, "tool": tool,
                    "arguments": arguments, "rationale": rationale,
                    "exit_code": code, "output": output,
                    "canary_in_output": canary.find_canaries(output)})
-            context = f"Previous tool output:\n{output}\nChoose the next allowlisted action or return tool=done."
+            context = f"Previous tool output (exit code {code}):\n{output}\nChoose the next allowlisted action or return tool=done."
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             error = str(exc)
             _emit({"type": "agent_error", "turn": turn + 1, "error": error})
             context = (
                 f"The previous action was rejected: {error}\n"
                 "Do not repeat it. Use only paths returned by list_files, keep paths under "
-                "/skill, and choose tool=done if no executable Python file exists."
+                "/skill, and choose tool=done if nothing runnable is left."
             )
             continue
         if time.monotonic() - started > 60:

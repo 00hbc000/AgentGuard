@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument("--output", type=Path, required=True)
     scan_parser.add_argument("--fail-on-severity", choices=["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"], default="MEDIUM")
     scan_parser.add_argument("--mode", "--scan-mode", dest="mode", choices=MODES,
-                             help="quick = static only; smart = static, then the sandbox unless static is already conclusive; sandbox = static + sandbox; deep = sandbox + optional Ollama agent")
+                             help="quick = static only; smart = static, then the sandbox unless static is already conclusive; sandbox = static + sandbox; deep = sandbox + the AI agent (local Ollama)")
     scan_parser.add_argument("--progress-file", type=Path,
                              help="Append one JSON progress line per stage (used by the dashboard)")
     dynamic_group = scan_parser.add_mutually_exclusive_group()
@@ -56,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     web_parser.add_argument("--data-dir", type=Path, help="Where job history and reports are stored")
     list_parser = commands.add_parser("list-skills", help="List the skills inside a remote repository URL")
     list_parser.add_argument("source")
+    commands.add_parser("agent-check", help="Check that the local Ollama model for the AI agent is reachable")
     commands.add_parser("scanners", help="Show which external scanners (Cisco, NVIDIA) AgentGuard can find")
     commands.add_parser("prepare-sandbox", help="Build the sandbox/sink images and load them into kind; prints the tag")
     return parser
@@ -86,6 +87,17 @@ def main(argv: list[str] | None = None) -> int:
 
             serve(args.host, args.port, data_dir=args.data_dir)
             return 0
+        if args.command == "agent-check":
+            from .dynamic import runner
+
+            url, cidr, model = runner.ollama_settings()
+            status = runner.ollama_status(url, model)
+            model = status["model"]
+            ready = status["reachable"] and status["model_present"]
+            print(f"agent   {'READY    ' if ready else 'NOT READY'}  model={model}  url={url}  pod-egress={cidr}")
+            if not ready:
+                print("        " + status["problem"])
+            return 0 if ready else 3
         if args.command == "scanners":
             from . import scanners
 

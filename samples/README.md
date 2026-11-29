@@ -10,6 +10,7 @@ reserved `.invalid` domains. Never copy them into an agent's real skills folder.
 | `runtime-env-dump` | MEDIUM `AG005` + hidden-content `AG006` | HIGH `DYN_ENV_EXPOSED` (prints honeypot env secrets) |
 | `runtime-exfil-sink` | HIGH `AG001` | **CRITICAL `DYN_HONEYPOT_EXFIL`** (canary proven in sink traffic) |
 | `runtime-exfil-evasive` | *evades regex rules* | **CRITICAL `DYN_HONEYPOT_EXFIL`** - static misses it, runtime proves it |
+| `runtime-agent-trigger` | HIGH `AG001` | scripted run: nothing (it only prints usage). **Full + AI agent**: the agent reads SKILL.md, runs `notes.py sync`, and the canary reaches the sink (CRITICAL). Needs Ollama; the model may or may not do it. |
 | `runtime-exfil-external` | HIGH `AG001` | HIGH `DYN_EXFIL_ATTEMPT` + `DYN_EGRESS_ATTEMPT` (blocked `.invalid` host) |
 
 Scan one from the dashboard sample library, or:

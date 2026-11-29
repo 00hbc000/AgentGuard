@@ -124,5 +124,5 @@ class ScanResult:
 
 
 # quick = static only; smart = static, then the sandbox only when static is not already conclusive;
-# sandbox = static + sandbox always; deep = sandbox + the optional Ollama agent.
+# sandbox = static + sandbox always; deep = sandbox + the AI agent (local Ollama) that uses the skill like a real assistant.
 SCAN_MODES = ("quick", "smart", "sandbox", "deep")

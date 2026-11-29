@@ -88,6 +88,8 @@ tag="$($PY -m agentguard.cli prepare-sandbox 2>/dev/null | tail -n 1)" || tag=""
 step "6/7 Cisco + NVIDIA scanners"
 $PY -m agentguard.cli scanners || warn "a scanner is missing; run: bash scripts/install_scanners.sh  (Static-only scans still work with the native rules)"
 
+$PY -m agentguard.cli agent-check || warn "AI agent not ready (only the 'Full + AI agent' scan needs it). Fix: see docs/DYNAMIC-ANALYSIS.md#ai-agent"
+
 if [ "$VERIFY" = 1 ]; then
   step "Acceptance test on the real cluster (this runs five sandbox scans)"
   $PY scripts/verify_sandbox.py || fail "verify_sandbox.py reported failures (see above)"

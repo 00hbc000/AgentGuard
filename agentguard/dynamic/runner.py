@@ -6,7 +6,9 @@ import os
 import shutil
 import subprocess
 import tarfile
+import urllib.request
 import uuid
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
@@ -127,16 +129,68 @@ def _preflight() -> None:
         )
 
 
-def agent_requested(deep: bool) -> bool:
-    """The Ollama agent is an opt-in extra for Deep mode only.
-
-    The deterministic scripted harness runs in every sandbox scan; the environment can never
-    replace it. Exporting AGENTGUARD_AGENT_MODE therefore has no effect on Sandbox mode.
-    """
-    return bool(deep) and os.environ.get("AGENTGUARD_AGENT_MODE", "").strip().lower() == "ollama"
+OLLAMA_PORT = 11434
+DEFAULT_MODEL = "qwen2.5:7b"
+# Tried in this order when AGENTGUARD_OLLAMA_MODEL is not set; the first one that is installed is used.
+PREFERRED_MODELS = ("qwen2.5:7b", "qwen2.5:3b", "llama3.1:8b", "llama3.2:3b", "qwen2.5:1.5b")
 
 
-def _apply_manifests(sink_image: str, agent: bool = False) -> None:
+def _kind_gateway() -> str | None:
+    """IPv4 gateway of the docker network kind uses: the address a pod can reach the host on."""
+    try:
+        done = _run(["docker", "network", "inspect", "kind", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}"], timeout=15)
+    except DynamicUnavailable:
+        return None
+    if done.returncode:
+        return None
+    return next((token for token in done.stdout.split() if token.count(".") == 3), None)
+
+
+def ollama_settings() -> tuple[str | None, str | None, str]:
+    """``(url, egress_cidr, model)`` for the agent. Env overrides win; otherwise the kind gateway is used.
+
+    ``model`` is "" when AGENTGUARD_OLLAMA_MODEL is unset: ``ollama_status`` then picks an installed one."""
+    model = os.environ.get("AGENTGUARD_OLLAMA_MODEL", "").strip()
+    url = os.environ.get("AGENTGUARD_OLLAMA_URL", "").strip() or None
+    if url is None:
+        gateway = _kind_gateway()
+        url = f"http://{gateway}:{OLLAMA_PORT}" if gateway else None
+    cidr = os.environ.get("AGENTGUARD_OLLAMA_CIDR", "").strip() or None
+    if cidr is None and url:
+        host = urlparse(url).hostname or ""
+        if host.count(".") == 3 and all(part.isdigit() for part in host.split(".")):
+            cidr = host + "/32"
+    return url, cidr, model
+
+
+def _has_model(names: list[str], model: str) -> bool:
+    return any(name == model or name == model + ":latest" or (":" not in model and name.split(":")[0] == model)
+               for name in names)
+
+
+def ollama_status(url: str | None, model: str = "", timeout: int = 3) -> dict:
+    """Is Ollama reachable at ``url`` and does it have ``model``? Never raises.
+
+    With ``model`` empty the first installed model of PREFERRED_MODELS is chosen (reported in ``model``)."""
+    wanted = model
+    model = model or DEFAULT_MODEL
+    if not url:
+        return {"reachable": False, "model_present": False, "models": [], "url": url, "model": model,
+                "problem": "could not work out where Ollama is (is the kind docker network up?). Set AGENTGUARD_OLLAMA_URL."}
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=timeout) as response:
+            names = [str(item.get("name", "")) for item in json.loads(response.read().decode()).get("models", [])]
+    except (OSError, ValueError) as exc:
+        return {"reachable": False, "model_present": False, "models": [], "url": url, "model": model,
+                "problem": f"Ollama is not reachable at {url} ({exc}). Start it with: OLLAMA_HOST=0.0.0.0 ollama serve"}
+    if not wanted:
+        model = next((m for m in PREFERRED_MODELS if _has_model(names, m)), DEFAULT_MODEL)
+    present = _has_model(names, model)
+    return {"reachable": True, "model_present": present, "models": names, "url": url, "model": model,
+            "problem": "" if present else f"Ollama is running but model {model} is not installed. Run: ollama pull {model}"}
+
+
+def _apply_manifests(sink_image: str, agent_cidr: str | None = None) -> None:
     root = _repo_root()
     for name in ("namespace.yaml", "sink.yaml", "network-policy.yaml"):
         _check(_run(["kubectl", "apply", "-f", str(root / "k8s" / name)], timeout=60), f"Applying {name}")
@@ -144,10 +198,8 @@ def _apply_manifests(sink_image: str, agent: bool = False) -> None:
                  "deployment/agentguard-sink", f"sink={sink_image}"], timeout=60), "Selecting sink image")
     _check(_run(["kubectl", "-n", "agentguard-sandbox", "rollout", "status",
                  "deployment/agentguard-sink", "--timeout=90s"], timeout=120), "Waiting for sink")
-    if agent:
-        cidr = os.environ.get("AGENTGUARD_OLLAMA_CIDR")
-        if not cidr:
-            raise DynamicUnavailable("AGENTGUARD_OLLAMA_CIDR is required for Ollama egress allow-listing")
+    if agent_cidr:
+        cidr = agent_cidr
         policy = f"""apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -227,15 +279,13 @@ def _run_probe(pod: str, target: str, timeout: int = 20) -> tuple[bool, str]:
     return result.returncode == 0, (result.stdout + result.stderr).strip()
 
 
-def _create_pod(pod: str, image: str, scan_id: str, agent: bool = False) -> None:
+def _create_pod(pod: str, image: str, scan_id: str, agent_url: str | None = None, agent_model: str = "") -> None:
     agent_env = ""
-    if agent:
-        agent_env = f"""    - name: AGENTGUARD_AGENT_MODE
-      value: ollama
-    - name: AGENTGUARD_OLLAMA_URL
-      value: {os.environ.get("AGENTGUARD_OLLAMA_URL", "")}
+    if agent_url:
+        agent_env = f"""    - name: AGENTGUARD_OLLAMA_URL
+      value: "{agent_url}"
     - name: AGENTGUARD_OLLAMA_MODEL
-      value: {os.environ.get("AGENTGUARD_OLLAMA_MODEL", "qwen2.5:7b")}
+      value: "{agent_model}"
 """
     manifest = f"""apiVersion: v1
 kind: Pod
@@ -377,15 +427,33 @@ def _sink_addresses(namespace: str) -> set[str]:
     return allowed
 
 
-def run(root: Path, progress: Callable[[str], None] | None = None, deep: bool = False) -> DynamicResult:
+def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool = False,
+        deep: bool = False) -> DynamicResult:
     """Run the skill in a kind Kubernetes pod with sink-only egress.
 
-    The scripted harness always runs. With ``deep=True`` and AGENTGUARD_AGENT_MODE=ollama an
-    additional, time-bounded LLM agent phase runs afterwards; its failure never fails the scan.
+    The scripted harness always runs. With ``agent=True`` (``deep`` is the old name) a local-Ollama
+    agent then reads SKILL.md and drives the skill like a real assistant would, inside the same pod
+    and under the same monitoring. If Ollama is unreachable the agent is skipped with an explicit
+    ``agent_error`` event; that never fails the scan.
     """
     say = progress or (lambda message: None)
-    agent = agent_requested(deep)
+    agent = bool(agent or deep)
     _require_tools()
+    agent_events: list[dict] = []
+    agent_url = agent_cidr = None
+    agent_model = ""
+    if agent:
+        agent_url, agent_cidr, agent_model = ollama_settings()
+        status = ollama_status(agent_url, agent_model)
+        agent_model = status["model"]
+        if status["reachable"] and status["model_present"] and agent_cidr:
+            say(f"AI agent ready: Ollama model {agent_model} at {agent_url}")
+            agent_events.append({"type": "agent_requested", "model": agent_model, "endpoint": agent_url})
+        else:
+            problem = status["problem"] or "AGENTGUARD_OLLAMA_CIDR is required for a non-IP Ollama address"
+            say("AI agent skipped: " + problem)
+            agent_events.append({"type": "agent_error", "error": "agent skipped before it started: " + problem})
+            agent = False
     say("Checking Kubernetes cluster")
     _preflight()
     cluster = os.environ.get("AGENTGUARD_KIND_CLUSTER", "agentguard")
@@ -394,13 +462,13 @@ def run(root: Path, progress: Callable[[str], None] | None = None, deep: bool = 
     pod = f"agentguard-run-{scan_id[:8]}"
     sandbox_image, sink_image = _build_images(cluster, say)
     say("Applying sandbox namespace, sink and NetworkPolicies")
-    _apply_manifests(sink_image, agent)
+    _apply_manifests(sink_image, agent_cidr if agent else None)
     allowed_hosts = _sink_addresses(namespace)
     scan_started = datetime.now(timezone.utc)
     tetragon_stream = _start_tetragon_stream(scan_started)
     try:
         say(f"Creating sandbox pod {pod}")
-        _create_pod(pod, sandbox_image, scan_id, agent)
+        _create_pod(pod, sandbox_image, scan_id, agent_url if agent else None, agent_model)
         image_id = _run([
             "kubectl", "-n", namespace, "get", "pod", pod,
             "-o", "jsonpath={.status.containerStatuses[?(@.name=='skill')].imageID}",
@@ -466,9 +534,8 @@ def run(root: Path, progress: Callable[[str], None] | None = None, deep: bool = 
             # Keep whatever evidence the sink and pod captured before the timeout.
             timed_out = True
             execute = subprocess.CompletedProcess(args, 124, "", "Skill execution exceeded the time limit")
-        agent_events: list[dict] = []
         if agent:
-            say("Deep mode: running the optional Ollama agent after the scripted run")
+            say("Running the AI agent (Ollama) after the scripted run")
             try:
                 agent_run = _run(["kubectl", "-n", namespace, "exec", pod, "--", "python",
                                   "/opt/agentguard/run_skill.py", "--phase", "agent"],

@@ -37,6 +37,8 @@ _CATEGORIES = {
     "skill_command": "execution",
     "sandbox_image": "execution",
     "agent_action": "agent",
+    "agent_start": "agent",
+    "agent_requested": "agent",
     "agent_limit": "agent",
     "agent_error": "error",
     "execution_error": "error",
@@ -306,18 +308,23 @@ def coverage_from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     plan = next((e for e in events if e.get("type") == "execution_plan"), None)
     commands = [e for e in events if e.get("type") == "skill_command"]
     agent_actions = [e for e in events if e.get("type") == "agent_action"]
-    ran_agent = bool(agent_actions) and any(a.get("tool") == "run_python" for a in agent_actions)
+    agent_runs = [a for a in agent_actions if a.get("tool") in {"run_python", "run_shell"}]
+    ran_agent = bool(agent_runs)
+    agent_errors = [e for e in events if e.get("type") == "agent_error"]
     return {
         "mode": _coverage_mode(commands, agent_actions, events),
         "entrypoint_found": bool(commands) or ran_agent,
         "commands_planned": len(plan.get("commands", [])) if plan else 0,
-        "commands_run": len(commands) + sum(1 for a in agent_actions if a.get("tool") == "run_python"),
+        "commands_run": len(commands) + len(agent_runs),
         "commands_failed": sum(1 for c in commands if c.get("exit_code") not in (0, None) or c.get("timed_out")),
         "timed_out": sum(1 for c in commands if c.get("timed_out")),
         "trace_available": bool(plan.get("trace_available")) if plan else False,
         "no_entrypoint": any(e.get("type") == "no_entrypoint" for e in events),
         "guard_enabled": bool(plan.get("guard", True)) if plan else False,
-        "agent_errors": sum(1 for e in events if e.get("type") == "agent_error"),
+        "agent_errors": len(agent_errors),
+        "agent_requested": any(e.get("type") in {"agent_requested", "agent_start"} for e in events) or bool(agent_errors),
+        "agent_actions": len(agent_actions),
+        "agent_error_message": str((agent_errors[0].get("error") or agent_errors[0].get("message") or ""))[:300] if agent_errors else "",
     }
 
 
