@@ -11,12 +11,9 @@ class GateDecision:
     reason: str
 
 
-def decide(findings: list[Finding], *, llm_verdict: str | None = None,
-           has_executable_content: bool = False) -> GateDecision:
+def decide(findings: list[Finding], *, has_executable_content: bool = False) -> GateDecision:
     """Route static results to the dynamic stage without executing skill code.
 
-    ``llm_verdict`` is intentionally unused until an LLM review stage exists.
-    It is kept as the integration hook for that future stage.
     """
     if not findings or all(item.severity == "INFO" for item in findings):
         if has_executable_content:

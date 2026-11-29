@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run public malicious skills (MalSkillBench) through the Sandbox Scan and REPORT what happened.
+"""Run public malicious skills (MalSkillBench) through the sandbox (Static + dynamic) and REPORT what happened.
 
     python scripts/eval_public_dynamic.py                 # all 12 skills, static + sandbox
     python scripts/eval_public_dynamic.py --no-external   # skip Cisco/NVIDIA (much faster)

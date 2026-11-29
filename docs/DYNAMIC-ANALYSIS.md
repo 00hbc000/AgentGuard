@@ -1,11 +1,11 @@
-# How the Sandbox Scan produces evidence
+# How the sandbox stage produces evidence
 
 ## Pipeline
 
 1. **Ingestion** downloads or copies the skill (never executes it): sparse checkout for `/tree/<ref>/<path>` URLs,
    hooks off, no submodules, symlinks removed, size and file limits.
 2. **Static stage**: native rules AG001-AG011 plus optional Cisco/NVIDIA scanners.
-3. **Decision gate**: Sandbox and Deep modes always continue. In gate-driven CLI mode (`--dynamic`) it escalates on
+3. **Decision gate**: *Static + dynamic* (and Deep) always continue. *Smart scan* skips the sandbox only when static analysis is already conclusive (CRITICAL from two independent engines) or the skill ships no scripts. In gate-driven CLI mode (`--dynamic`) it escalates on
    MEDIUM/HIGH evidence, and also for a *clean* skill that ships scripts, because static analysis cannot prove those clean.
 4. **Sandbox stage** (this document).
 5. **Verdict** (`agentguard/verdict.py`) summarises the evidence and, importantly, the *gaps*.
@@ -97,8 +97,8 @@ come back with few or no runtime findings; if they do, that is the documented "n
 - Skills that behave differently when they detect a sandbox, wait out the time limit, or need real credentials/APIs to
   reach their payload can pass. Absence of findings is not a safety guarantee.
 - Prose-only attacks (prompt injection) are static-stage findings; the sandbox does not run an LLM unless you opt in to the
-  Ollama agent. The agent runs only in **Deep** mode (`AGENTGUARD_AGENT_MODE=ollama`), as a separate time-bounded phase *after*
-  the scripted harness; it never replaces it, and its failure does not fail the scan. Sandbox mode ignores those variables.
+  Ollama agent. The agent runs only in Deep mode (the Advanced checkbox) (`AGENTGUARD_AGENT_MODE=ollama`), as a separate time-bounded phase *after*
+  the scripted harness; it never replaces it, and its failure does not fail the scan. Other modes ignore those variables.
 - Tetragon (eBPF) evidence is used when the DaemonSet is present and events correlate to the pod; otherwise tier `fallback`.
 - Verified in development without Kubernetes: the harness, guard, canaries, sink, collector, runner orchestration (via a fake
   `kubectl`). Verified only on a real cluster by `scripts/verify_sandbox.py`: NetworkPolicy enforcement, `strace` under the pod's
@@ -107,6 +107,6 @@ come back with few or no runtime findings; if they do, that is the documented "n
 ## Differences from SkillWard
 
 SkillWard (Apache-2.0) runs an LLM agent inside a Docker container and adds an LLM triage stage that routes by a safety
-confidence score. AgentGuard borrows the three-stage shape, the honeypot decoys, the runtime guard and the Quick/Sandbox/Deep
+confidence score. AgentGuard borrows the three-stage shape, the honeypot decoys, the runtime guard and the quick/sandbox/deep
 modes, but uses Kubernetes with NetworkPolicy isolation, deterministic command execution (no API keys), per-scan canary tokens
 for *proof* of exfiltration, and a verdict that reports coverage gaps. It has no LLM triage stage.

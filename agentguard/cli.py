@@ -10,9 +10,10 @@ from pathlib import Path
 
 from .comparison import build_comparison
 from .ingest import IngestionError, list_skills
+from .models import SCAN_MODES
 from .orchestrator import scan, scan_all, write_result
 
-MODES = ("quick", "sandbox", "deep")
+MODES = SCAN_MODES
 
 
 def _exit_code(result, threshold: str) -> int:
@@ -35,13 +36,12 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument("--output", type=Path, required=True)
     scan_parser.add_argument("--fail-on-severity", choices=["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"], default="MEDIUM")
     scan_parser.add_argument("--mode", "--scan-mode", dest="mode", choices=MODES,
-                             help="quick = static only; sandbox/deep = static + Kubernetes runtime analysis")
+                             help="quick = static only; smart = static, then the sandbox unless static is already conclusive; sandbox = static + sandbox; deep = sandbox + optional Ollama agent")
     scan_parser.add_argument("--progress-file", type=Path,
                              help="Append one JSON progress line per stage (used by the dashboard)")
     dynamic_group = scan_parser.add_mutually_exclusive_group()
     dynamic_group.add_argument("--dynamic", action="store_true", help="Run dynamic analysis when the decision gate escalates")
     dynamic_group.add_argument("--force-dynamic", action="store_true", help="Run dynamic analysis without the decision gate")
-    scan_parser.add_argument("--demo-dynamic", action="store_true", help="Show a synthetic dynamic result; never executes the skill")
     batch_parser = commands.add_parser("scan-all", help="Scan every skill directory inside a folder")
     batch_parser.add_argument("source")
     batch_parser.add_argument("--no-external", action="store_true")
@@ -111,7 +111,6 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output,
                 dynamic=args.dynamic or args.force_dynamic,
                 force_dynamic=args.force_dynamic,
-                demo_dynamic=args.demo_dynamic,
                 scan_mode=args.mode,
                 progress=_progress_writer(args.progress_file),
             )

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import io
 import re
-import urllib.parse
 import zipfile
 from pathlib import Path
 

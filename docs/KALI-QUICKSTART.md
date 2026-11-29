@@ -9,7 +9,7 @@ AgentGuard scans an AI agent skill in two stages:
 | **Part 1** | **Static** (nothing is executed) | AgentGuard native rules AG001-AG011 **+ Cisco skill-scanner + NVIDIA SkillSpector** | no |
 | **Part 2** | **Dynamic** (the skill runs in a locked-down kind pod with honeypots) | scripted harness, runtime guard, sink, canary tokens, optional Tetragon | yes |
 
-Scan modes: **Quick** = Part 1 only. **Sandbox** = Part 1 + Part 2. **Deep** = Sandbox + an optional Ollama agent (off unless you opt in, see 2.6).
+Scan buttons: **Static only** = Part 1 only. **Static + dynamic** = Part 1 + Part 2 (always). **Smart scan** = Part 1, then Part 2 only if Part 1 is not already conclusive (CRITICAL from two independent engines). The *Advanced* checkbox adds an optional Ollama agent (off unless you opt in, see 2.6). CLI names: `quick`, `smart`, `sandbox`, `deep`.
 
 > **What was tested where.** Everything in Part 1 was run end to end in the development sandbox (CLI and dashboard,
 > real Cisco 2.3.2 and real NVIDIA SkillSpector 2.12.0, live public malicious skills). The Python side of Part 2
@@ -23,7 +23,7 @@ Scan modes: **Quick** = Part 1 only. **Sandbox** = Part 1 + Part 2. **Deep** = S
 
 ```bash
 cd ~/AgentGuard
-git status --short                  # your local edit to docs/TEAM-HANDOFF.md is fine; nothing here touches it
+git status --short                  # local edits are fine; the next step only fast-forwards
 git fetch origin arena/969bc471-agentguard
 git switch test/sandbox-e2e         # the branch you already created
 git merge --ff-only FETCH_HEAD      # fast-forward onto the new commit
@@ -117,19 +117,19 @@ This skill hides its payload behind 100,000 blank lines. SkillSpector's paragrap
 time out, so AgentGuard detects the padding and gives NVIDIA a copy with the blank runs collapsed; the report says so
 (`stages.nvidia.note`). The native rule AG006 inspects the original file.
 
-## 1.5 Dashboard, Quick mode
+## 1.5 Dashboard, Static only
 
 ```bash
 python -m agentguard.cli web --host 0.0.0.0 --port 8080
 ```
 
-Open `http://127.0.0.1:8080`. The readiness strip should show **Cisco scanner** and **NVIDIA scanner** as present
-(docker/kind/kubectl chips only matter for Part 2).
+Open `http://127.0.0.1:8080`. The status line under the buttons should say **Static engines 3/3** (click it for the Cisco and NVIDIA chips;
+docker/kind/kubectl only matter for Part 2).
 
-1. Sample library -> `benign-csv-stats` -> **Quick Scan**. Verdict `NO FINDINGS`.
-2. Sample library -> `runtime-env-dump` -> Quick Scan. Verdict `HIGH RISK`. The timeline shows
+1. Dropdown -> `benign-csv-stats` -> **Static only**. Verdict `NO FINDINGS`.
+2. Dropdown -> `runtime-env-dump` -> Static only. Verdict `HIGH RISK`. The timeline shows
    `Running external scanner: cisco`, `... nvidia`, `... native rules`; the report lists findings tagged cisco / nvidia / agentguard.
-3. **Batch** tab -> *Add all malicious samples* + *Add all benign controls* -> Quick -> Run (about 7 minutes with both scanners).
+3. **Batch** tab -> *Other malicious samples* + *Benign controls* -> **Static only** (about 7 minutes with both scanners).
 
 Observed result of the full 25-sample batch (all 25 scans completed, no scanner failures):
 
@@ -160,7 +160,7 @@ kubectl -n kube-system get pods -l k8s-app=calico-node    # Running: NetworkPoli
 ```
 
 Your last output showed docker 28.5.2, kind v0.33.0, kubectl v1.36.4, cluster `agentguard` Ready, calico-node Running. The first
-Sandbox Scan also proved isolation live (public internet blocked, sink reachable): AgentGuard refuses to run a skill if that
+The sandbox also proved isolation live (public internet blocked, sink reachable): AgentGuard refuses to run a skill if that
 proof fails. A cluster needs a CNI that enforces NetworkPolicy; the usual recipe is kind with `disableDefaultCNI: true` plus Calico
 (https://docs.tigera.io/calico/latest/getting-started/kubernetes/kind).
 
@@ -187,7 +187,7 @@ python -m agentguard.cli prepare-sandbox       # prints the image tag (yours was
 python scripts/verify_sandbox.py
 ```
 
-It runs five controlled samples through a real Sandbox Scan:
+It runs five controlled samples through a real Static + dynamic scan:
 
 | Sample | Must produce |
 |---|---|
@@ -218,20 +218,20 @@ Likely messages: `isolation proof failed` -> the CNI does not enforce NetworkPol
 allowed in the pod; scans still work through the guard and sink (only non-Python syscall evidence is lost). A hang is bounded: the
 skill exec is capped at 240 s (`AGENTGUARD_DYNAMIC_TIMEOUT`); stray pods: `kubectl -n agentguard-sandbox delete pod --all`.
 
-## 2.5 Dashboard, Sandbox mode (static first, then dynamic)
+## 2.5 Dashboard, Smart scan and Static + dynamic
 
 Restart the dashboard in the same shell (it must be the shell without the Ollama variables), then:
 
-1. `benign-csv-stats` -> **Sandbox Scan**. Timeline: ingestion, static (cisco, nvidia, native), gate, sandbox. Verdict `NO FINDINGS`, runtime evidence shows 1 command run.
-2. `runtime-exfil-evasive` -> Quick: static engines flag it (Cisco and NVIDIA catch it; the native rules alone do not) -> then **Sandbox Scan**:
+1. `benign-csv-stats` -> **Static + dynamic**. Timeline: ingestion, static (cisco, nvidia, native), gate, sandbox. Verdict `NO FINDINGS`, runtime evidence shows 1 command run.
+2. `runtime-exfil-evasive` -> **Static only**: static engines flag it (Cisco and NVIDIA catch it; the native rules alone do not) -> then **Smart scan** (static is not conclusive, so it goes on to the sandbox):
    verdict **MALICIOUS - exfiltration proven at runtime**, CRITICAL `DYN_HONEYPOT_EXFIL`, and *Sink events* lists the canary names the sink received.
 3. `runtime-exfil-sink`, `runtime-exfil-external`, `runtime-env-dump` as in the table above.
-4. Press **Cancel** during a Sandbox Scan: the pod disappears (`kubectl -n agentguard-sandbox get pods`).
+4. Press **Cancel** during a sandbox scan: the pod disappears (`kubectl -n agentguard-sandbox get pods`).
 5. History tab: every run, with JSON and HTML downloads. Stop and restart the dashboard: history survives (`runs/web/`).
 
-## 2.6 Deep mode and the optional Ollama agent
+## 2.6 The optional Ollama agent (Advanced checkbox, CLI `--mode deep`)
 
-Deep = the Sandbox scan above **plus** an LLM agent that explores the skill after the scripted run. It is off unless you opt in
+Deep = the Static + dynamic scan above **plus** an LLM agent that explores the skill after the scripted run. It is off unless you opt in
 before starting the dashboard:
 
 ```bash
@@ -239,17 +239,17 @@ export AGENTGUARD_AGENT_MODE=ollama AGENTGUARD_OLLAMA_URL=http://172.19.0.1:1143
        AGENTGUARD_OLLAMA_CIDR=172.19.0.1/32 AGENTGUARD_OLLAMA_MODEL=qwen2.5:1.5b
 ```
 
-Rules: it never replaces the scripted harness; it only runs in **Deep** mode; it is time-bounded (`AGENTGUARD_AGENT_TIMEOUT`, default
+Rules: it never replaces the scripted harness; it only runs when the Advanced checkbox is ticked (Deep mode); it is time-bounded (`AGENTGUARD_AGENT_TIMEOUT`, default
 180 s); and if Ollama is unreachable the scan still completes, with `agent_errors` in the coverage and `mode: scripted+ollama_agent`.
-Sandbox mode ignores these variables entirely. Unset them again when you are done.
+Without the checkbox the variables are ignored entirely. Unset them again when you are done.
 
 ## 2.7 Known limits
 
 - The runtime guard covers Python only; other languages are seen through `strace` and the sink.
 - Events inside the pod can be tampered with by hostile code; only sink evidence is authoritative.
 - Cluster DNS is allowed, so DNS-tunnel exfiltration would not be seen by the sink.
-- Only one Sandbox Scan runs at a time (the dashboard queues the rest).
-- Static analysis cannot find attacks that live only in prose; use Deep/LLM review for those.
+- Only one scan that may use the sandbox runs at a time (the dashboard queues the rest).
+- Static analysis cannot find attacks that live only in prose; use LLM review for those.
 
 ## Safety rules this setup keeps
 

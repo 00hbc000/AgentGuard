@@ -1,36 +1,66 @@
-from agentguard.web import _page, _render
-from agentguard.web import _PAGE
+from agentguard.report_html import render_report
+from agentguard.web import _BATCH_PAGE, _HISTORY_PAGE, _PAGE
 
 
-def test_web_renders_gate_and_dynamic_tier():
-    page = _render({
-        "aggregate_severity": "CRITICAL",
-        "scan_status": "complete",
-        "findings": [],
+def _result(**extra):
+    base = {
+        "aggregate_severity": "CRITICAL", "scan_status": "complete", "findings": [],
         "tools_used": ["agentguard", "agentguard_sandbox"],
         "decision_gate": {"escalate": True, "reason": "ambiguous"},
-        "dynamic": {
-            "status": "complete",
-            "monitoring_tier": "demo_synthetic",
-            "finding_count": 1,
-            "events": [{"type": "honeypot_exfiltration"}],
-        },
-    })
-    assert "Decision gate" in page
-    assert "demo_synthetic" in page
-    assert "honeypot_exfiltration" in page
+        "stages": {"mode": {"status": "sandbox"}, "native": {"status": "complete"},
+                   "cisco": {"status": "skipped"}, "nvidia": {"status": "not_requested"},
+                   "dynamic": {"status": "complete"}},
+        "dynamic": {"status": "complete", "monitoring_tier": "tetragon", "finding_count": 1,
+                    "events": [{"type": "honeypot_exfiltration"}]},
+    }
+    base.update(extra)
+    return base
 
 
-def test_web_form_offers_skillward_style_scan_modes():
-    assert 'value="quick"' in _PAGE
-    assert 'value="sandbox"' in _PAGE
-    assert 'value="deep"' in _PAGE
-    assert 'Sandbox and Deep Trace execute inside Kubernetes.' in _PAGE
-    assert 'fetch("/api/jobs"' in _PAGE
-    assert 'scan_mode:scanMode' in _PAGE
+def test_report_shows_summary_first_and_details_underneath():
+    page = render_report(_result(findings=[
+        {"severity": "LOW", "tool": "cisco", "rule_id": "C1", "message": "low thing"},
+        {"severity": "CRITICAL", "tool": "agentguard_sandbox", "rule_id": "DYN_HONEYPOT_EXFIL", "message": "canary seen"},
+    ]))
+    assert page.index("How this scan ran") < page.index("Details")
+    assert page.index("class='overview'") < page.index("How this scan ran")
+    for name in ("Static + dynamic", "Decision gate", "Runtime evidence", "tetragon", "honeypot_exfiltration"):
+        assert name in page
+    runtime = page.index("Runtime findings")
+    assert page.index("Static findings") < runtime
+    assert page.index("DYN_HONEYPOT_EXFIL") > runtime  # runtime finding sits in the runtime section
 
 
-def test_web_page_marks_selected_scan_mode():
-    page = _page(_PAGE, scan_mode="sandbox")
-    assert 'value="sandbox" checked' in page
-    assert 'value="quick" checked' not in page
+def test_findings_are_sorted_most_severe_first():
+    page = render_report(_result(findings=[
+        {"severity": "LOW", "tool": "agentguard", "rule_id": "AG_LOW", "message": "a"},
+        {"severity": "HIGH", "tool": "agentguard", "rule_id": "AG_HIGH", "message": "b"},
+    ]))
+    assert page.index("AG_HIGH") < page.index("AG_LOW")
+
+
+def test_smart_scan_that_skipped_the_sandbox_explains_why():
+    page = render_report(_result(
+        decision_gate={"escalate": False, "smart": True, "reason": "Static analysis already proves the skill malicious"},
+        stages={"mode": {"status": "smart"}, "native": {"status": "complete"}, "cisco": {"status": "complete"},
+                "nvidia": {"status": "complete"},
+                "dynamic": {"status": "skipped", "reason": "Static analysis already proves the skill malicious"}},
+        dynamic={"status": "skipped", "monitoring_tier": "not_active", "finding_count": 0, "events": []}))
+    assert "Smart scan" in page and "Sandbox skipped: Static analysis already proves" in page
+    assert "Runtime evidence" not in page
+
+
+def test_scan_page_has_three_clear_actions_and_a_url_box():
+    assert _PAGE.count("<button class='act ") == 3
+    for mode in ("smart", "quick", "sandbox"):
+        assert "data-mode='%s'" % mode in _PAGE
+    for label in ("Smart scan", "Static only", "Static + dynamic"):
+        assert label in _PAGE
+    assert "id='source'" in _PAGE and "id='sample'" in _PAGE
+    assert "scan_mode:modeOf(btn)" in _PAGE
+    assert "Deep Trace" not in _PAGE and "Quick Scan" not in _PAGE
+
+
+def test_batch_and_history_pages_use_the_same_vocabulary():
+    assert _BATCH_PAGE.count("<button class='act ") == 3
+    assert "modeName(" in _HISTORY_PAGE and "<th>Scan</th>" in _HISTORY_PAGE

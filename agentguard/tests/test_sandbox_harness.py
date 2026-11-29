@@ -95,7 +95,6 @@ def test_exfiltration_to_sink_is_proven_critical(pod, sink):
 
 
 def test_evasive_skill_is_caught_only_at_runtime(pod, sink):
-    from pathlib import Path as P
     from agentguard.custom_rules import scan_directory
     assert scan_directory(SAMPLES / "runtime-exfil-evasive") == []  # static analysis is blind to it
     events = run_sample("runtime-exfil-evasive", pod)

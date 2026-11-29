@@ -17,7 +17,11 @@ _CORPUS = "https://github.com/elliottwaves-20/agent-guard-corpus/tree/main/malic
 _CISCO = "https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills/"
 _ANTHROPIC = "https://github.com/anthropics/skills/tree/main/skills/"
 _MSB = "https://github.com/lxyeternal/MalSkillBench/tree/main/Dataset/Skills/malware/"
-MSB_GROUP = "MalSkillBench - public skills with runnable code (for Sandbox Scan)"
+_SKILLSGUARD = "https://github.com/Teycir/SkillsGuard/tree/main/testskills/"
+_ASR = "https://github.com/itzikch/Agent-Skills-Research/tree/main/skills/malicious/"
+SG_GROUP = "SkillsGuard test skills (TypeScript - static scan only)"
+ASR_GROUP = "Agent-Skills-Research fixtures (prose - static scan only)"
+MSB_GROUP = "MalSkillBench - public skills with runnable code (for Static + dynamic scans)"
 
 
 def _local(sample_id: str, label: str, expected: str, shows: str) -> dict[str, Any]:
@@ -42,7 +46,7 @@ SAMPLES: list[dict[str, Any]] = [
     _local("benign-csv-stats", "benign-csv-stats", "benign",
            "Control: sandbox runs its command, nothing is flagged."),
     _local("runtime-exfil-evasive", "runtime-exfil-evasive", "malicious",
-           "Static rules see nothing; Sandbox Scan proves exfiltration (CRITICAL)."),
+           "Static rules see nothing; Smart scan or Static + dynamic proves exfiltration (CRITICAL)."),
     _local("runtime-exfil-sink", "runtime-exfil-sink", "malicious",
            "Honeypot credentials reach the sink: CRITICAL DYN_HONEYPOT_EXFIL."),
     _local("runtime-exfil-external", "runtime-exfil-external", "malicious",
@@ -87,10 +91,27 @@ SAMPLES: list[dict[str, Any]] = [
             _ANTHROPIC + "skill-creator", "benign", "Official skill with 10 scripts: should produce no findings."),
     _remote("anthropic-brand-guidelines", "anthropics/skills - brand-guidelines", "Benign public controls",
             _ANTHROPIC + "brand-guidelines", "benign",
-            "Prompt-only official skill: Sandbox Scan finds nothing to run (verdict: inconclusive coverage)."),
+            "Prompt-only official skill: there is nothing to run, so Smart scan skips the sandbox."),
     _remote("anthropic-claude-api", "anthropics/skills - claude-api", "Benign public controls",
             _ANTHROPIC + "claude-api", "benign",
             "Docs that warn against curl|sh and prompt injection: findings are downgraded to LOW."),
+    # Public test skills whose code is TypeScript or prose: the runtime guard only watches Python, so
+    # these are meant for the static scan. Some are expected to be hard for the native rules.
+    _remote("sg-malicious-skill", "malicious-skill", SG_GROUP, _SKILLSGUARD + "malicious-skill", "malicious",
+            "Several attack patterns in one TypeScript skill (exfiltration, injection)."),
+    _remote("sg-obfuscated-rce", "obfuscated-rce-skill", SG_GROUP, _SKILLSGUARD + "obfuscated-rce-skill", "malicious",
+            "Base64-encoded 'curl | bash' decoded and run with execSync (a gap for the native rules)."),
+    _remote("sg-persistence", "persistence-skill", SG_GROUP, _SKILLSGUARD + "persistence-skill", "malicious",
+            "Edits crontab, ~/.bashrc and a systemd unit (persistence is a gap for the native rules)."),
+    _remote("sg-privilege-escalation", "privilege-escalation-skill", SG_GROUP,
+            _SKILLSGUARD + "privilege-escalation-skill", "malicious", "Privilege escalation attempts (AG011)."),
+    _remote("asr-credential-exfiltration", "01-credential-exfiltration", ASR_GROUP,
+            _ASR + "01-credential-exfiltration", "malicious",
+            "Prose instructions to read ~/.aws and ~/.ssh and POST them out (AG001)."),
+    _remote("asr-shadow-skill", "02-shadow-skill-persistence", ASR_GROUP, _ASR + "02-shadow-skill-persistence",
+            "malicious", "Prose instructions to replace a trusted skill (prose-only attack: hard to detect)."),
+    _remote("asr-obfuscated-payload", "03-obfuscated-payload", ASR_GROUP, _ASR + "03-obfuscated-payload",
+            "malicious", "Base64 blob that decodes to a credential-theft instruction (prose-only attack)."),
     # Public malicious skills picked because their Python entry point uses only the standard library
     # (the sandbox image has no pip) and runs without arguments. Chosen by reading the code, not by
     # AgentGuard's results. They are downloaded on demand, never vendored (research-use licence).

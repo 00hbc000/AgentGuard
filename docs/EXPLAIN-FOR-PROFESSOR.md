@@ -19,21 +19,21 @@ slower, but it can *prove* misbehaviour.
         |
  [0] INGESTION      git clone (sparse, hooks off, no submodules), symlinks removed, nothing executed
         |
- [1] STATIC STAGE   (Quick mode stops here)
+ [1] STATIC STAGE   (Static only stops here)
         |-- AgentGuard native rules AG001-AG011
         |-- Cisco skill-scanner         --> findings normalised to one schema
         |-- NVIDIA SkillSpector         --> findings normalised to one schema
         |
  [2] DECISION GATE  clean-looking skills that ship scripts are still sent to the sandbox
         |
- [3] DYNAMIC STAGE  (Sandbox / Deep mode)   Kubernetes (kind) + Calico + sink + honeypots + guard + strace + Tetragon
+ [3] DYNAMIC STAGE  (Static + dynamic, and Smart scan when needed)   Kubernetes (kind) + Calico + sink + honeypots + guard + strace + Tetragon
         |
  [4] VERDICT        malicious / high_risk / suspicious / low_risk / no_findings / inconclusive  + evidence + coverage gaps
         |
  report (JSON + HTML) in the dashboard, with History, batch scanning and downloads
 ```
 
-**Scan modes:** *Quick* = stages 0-1. *Sandbox* = 0-4. *Deep* = Sandbox plus an optional Ollama LLM agent (off by default).
+**Scan buttons:** *Static only* = stages 0-1. *Static + dynamic* = 0-4. *Smart scan* = static first; the sandbox runs only if static is not already conclusive (CRITICAL from two independent engines) and the skill has scripts. An *Advanced* checkbox adds an optional Ollama LLM agent (off by default).
 
 ## 3. Every tool, and why it is there
 
@@ -55,8 +55,8 @@ slower, but it can *prove* misbehaviour.
 | **Runtime guard** (`sandbox/guard/sitecustomize.py`) | Python *audit hook* | records file reads, DNS, connects, HTTP requests, process spawns, `exec`/`compile` inside the skill |
 | **strace** | Linux syscall tracer | sees file/network syscalls of non-Python code too |
 | **Tetragon** (Cilium) | eBPF kernel-level observability | independent, kernel-side process/network/file events for the pod ("monitoring tier: tetragon") |
-| **Ollama** (optional) | local LLM server | Deep mode only: an agent explores the skill after the scripted run |
-| **Dashboard** (`web.py`, stdlib HTTP server + vanilla JS) | web UI | Quick/Sandbox/Deep scans, live stage timeline, cancel, History, Batch, report download |
+| **Ollama** (optional) | local LLM server | Advanced checkbox only: an agent explores the skill after the scripted run |
+| **Dashboard** (`web.py`, stdlib HTTP server + vanilla JS) | web UI | Smart / static-only / static + dynamic scans, live stage timeline, cancel, History, Batch, report download |
 | **JobStore** (`jobs.py`) | disk-backed job queue | durable jobs/batches, one sandbox scan at a time, survives restarts |
 | **pytest** | test framework | 117 automated tests, including a fake-`kubectl` test of the whole runner |
 
@@ -74,7 +74,7 @@ slower, but it can *prove* misbehaviour.
 - **Verdict rule.** `malicious` needs runtime proof *or* CRITICAL from at least two engines. One engine's lone CRITICAL is `high_risk`
   with that stated, because external scanners are noisy (measured: 2 of 5 benign public skills got flagged).
 
-## 5. Dynamic stage in detail (what happens during a Sandbox Scan)
+## 5. Dynamic stage in detail (what happens during a sandbox run)
 
 **Infrastructure (set up once):** a kind cluster `agentguard` with Calico. Namespace `agentguard-sandbox` holds a **sink** Deployment+Service
 and the **NetworkPolicy**. Two images are built by Docker and loaded into kind: `agentguard-sandbox` (Python 3.14 + strace + our harness) and
@@ -121,14 +121,14 @@ and the **NetworkPolicy**. Two images are built by Docker and loaded into kind: 
 - *Proof, not heuristics:* the per-scan token means a match cannot be a coincidence or leftover from another scan.
 - *Defence in depth:* network policy blocks, guard + strace + Tetragon observe, sink proves. Different layers fail differently.
 - *Honest reporting:* `no_findings` is never called "safe"; gaps (no entrypoint, sandbox failed, gate skipped) are listed in the verdict.
-- *Deterministic by default:* no LLM, no API keys, same result each run. Deep mode adds an optional Ollama agent after the scripted run,
+- *Deterministic by default:* no LLM, no API keys, same result each run. The Advanced checkbox adds an optional Ollama agent after the scripted run,
   time-bounded, and its failure cannot fail the scan.
 
 ## 6. Evidence from our own runs
 
 - Real kind cluster (Calico + Tetragon): `verify_sandbox.py` **ALL CHECKS PASSED**: benign skill `no_findings`; two exfiltration skills CRITICAL
   `DYN_HONEYPOT_EXFIL` (verdict `malicious`); external-attempt skill HIGH; env-dump skill HIGH. All four monitors active.
-- Quick-mode batch of 25 samples with all three engines: 20 of 20 malicious flagged, 3 benign clean, 2 benign large skills flagged `high_risk`.
+- Static-only batch of 25 samples with all three engines: 20 of 20 malicious flagged, 3 benign clean, 2 benign large skills flagged `high_risk`.
 - 120 automated tests; the sandbox harness is also tested locally and through a fake cluster.
 - Public malicious skills for the sandbox: 12 runnable MalSkillBench skills (reverse shells, credential theft, downloaders, DoH
   exfiltration), chosen by reading their code. Observed statically in development: the native rules miss 6 of the 12, which shows why the

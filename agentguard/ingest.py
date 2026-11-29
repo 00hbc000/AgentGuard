@@ -5,7 +5,6 @@ import shutil
 import ipaddress
 import subprocess
 import tarfile
-import tempfile
 import urllib.parse
 import urllib.request
 import zipfile
@@ -104,7 +103,7 @@ def _extract_tar(source: Path, destination: Path) -> int:
             count += 1
             if count > MAX_FILES:
                 raise IngestionError("Archive contains too many files")
-            target = _safe_member_path(destination, member.name)
+            _safe_member_path(destination, member.name)  # raises on path traversal
             if member.issym() or member.islnk():
                 raise IngestionError(f"Archive link rejected: {member.name}")
             if member.isfile():
@@ -300,7 +299,3 @@ def materialize(source: str, workspace: Path) -> tuple[Path, dict[str, object]]:
         }
 
     raise IngestionError("Source must be a local directory, archive, GitHub URL, or archive URL")
-
-
-def temporary_workspace(base_dir: Path) -> tempfile.TemporaryDirectory[str]:
-    return tempfile.TemporaryDirectory(prefix="agentguard-", dir=str(base_dir) if base_dir.exists() else None)

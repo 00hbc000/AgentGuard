@@ -89,10 +89,6 @@ def normalize_nvidia(report: dict[str, Any], tool_version: str = "2.12.0") -> li
     return result
 
 
-def normalize_agentguard(items: list[Finding]) -> list[Finding]:
-    return items
-
-
 def aggregate_severity(findings: list[Finding]) -> str:
     if any(finding.rule_id == "DYN_HONEYPOT_EXFIL" for finding in findings):
         return "CRITICAL"

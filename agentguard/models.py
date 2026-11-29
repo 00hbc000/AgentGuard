@@ -121,3 +121,8 @@ class ScanResult:
 
         payload["verdict"] = build_verdict(payload)
         return payload
+
+
+# quick = static only; smart = static, then the sandbox only when static is not already conclusive;
+# sandbox = static + sandbox always; deep = sandbox + the optional Ollama agent.
+SCAN_MODES = ("quick", "smart", "sandbox", "deep")

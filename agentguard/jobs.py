@@ -25,8 +25,8 @@ from urllib.parse import urlparse
 
 from . import samples as sample_library
 from .ingest import IngestionError, list_skills
+from .models import SCAN_MODES as MODES
 
-MODES = ("quick", "sandbox", "deep")
 TERMINAL = {"complete", "partial", "failed", "cancelled", "interrupted"}
 ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 MAX_BATCH_SKILLS = 50
@@ -131,7 +131,7 @@ class JobStore:
                label: str | None = None, batch_id: str | None = None) -> str:
         """Queue a scan. ``source`` must already be validated (public URL or a library sample path)."""
         if scan_mode not in MODES:
-            raise ValueError("scan_mode must be quick, sandbox, or deep")
+            raise ValueError("scan_mode must be one of: " + ", ".join(MODES))
         job_id = uuid.uuid4().hex
         directory = self._job_dir(job_id)
         (directory / "out").mkdir(parents=True)
@@ -290,7 +290,7 @@ class JobStore:
     # ------------------------------------------------------------------ batches
     def submit_batch(self, inputs: list[str], scan_mode: str, *, expand: bool = True) -> str:
         if scan_mode not in MODES:
-            raise ValueError("scan_mode must be quick, sandbox, or deep")
+            raise ValueError("scan_mode must be one of: " + ", ".join(MODES))
         entries = []
         for raw in inputs:
             value = clean_source(raw)

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -15,20 +14,15 @@ from typing import Any, Callable
 
 from . import scanners
 from .custom_rules import scan_directory
-from .dynamic import DynamicUnavailable, monitoring_tier, run as run_dynamic, run_demo
+from .dynamic import monitoring_tier, run as run_dynamic
 from .gate import decide
 from .ingest import IngestionError, materialize
-from .models import Finding, ScanResult, ToolRun
+from .models import SCAN_MODES, Finding, ScanResult, ToolRun
 from .normalize import aggregate_severity, normalize_cisco, normalize_nvidia
 
 TOOL_VERSIONS = {"cisco": "2.1.0", "nvidia": "2.12.0", "agentguard": "0.1.0"}
 # NVIDIA SkillSpector took ~4.5 min on the 96-file anthropics/skills claude-api skill; override with AGENTGUARD_<TOOL>_TIMEOUT.
 TIMEOUTS = {"cisco": 300, "nvidia": 600}
-
-
-def _command_from_env(name: str) -> list[str] | None:
-    value = os.environ.get(name, "").strip()
-    return shlex.split(value) if value else None
 
 
 def _resolve_command(command: list[str]) -> tuple[list[str], str]:
@@ -63,7 +57,6 @@ def _parse_json(stdout: str) -> dict[str, Any] | None:
 
 
 def _run_external(tool: str, command: list[str], root: Path, output_dir: Path) -> tuple[ToolRun, dict[str, Any] | None, list[Finding]]:
-    started_at = datetime.now(timezone.utc)
     started = time.perf_counter()
     try:
         command, executable = _resolve_command(command)
@@ -156,10 +149,28 @@ def _has_executable_content(root: Path) -> bool:
 
 Progress = Callable[[str, str], None]
 
+def _static_says_malicious(findings: list[Finding], status: str) -> bool:
+    """True when the static findings alone already earn the ``malicious`` verdict."""
+    from .verdict import build_verdict
+
+    payload = {"findings": [finding.to_dict() for finding in findings],
+               "aggregate_severity": aggregate_severity(findings), "scan_status": status,
+               "stages": {"mode": {"status": "quick"}}}
+    return build_verdict(payload)["label"] == "malicious"
+
+
+def _smart_skip_reason(findings: list[Finding], status: str, root: Path) -> str | None:
+    """Smart mode: why the sandbox is unnecessary, or None when it should run."""
+    if _static_says_malicious(findings, status):
+        return "Static analysis already proves the skill malicious (CRITICAL from independent engines); the sandbox was not needed."
+    if not _has_executable_content(root):
+        return "The skill ships no scripts, so there is nothing to run in the sandbox."
+    return None
+
 
 def scan(source: str, *, workspace_base: Path | None = None, include_external: bool = True,
          output_dir: Path | None = None, dynamic: bool = False,
-         force_dynamic: bool = False, demo_dynamic: bool = False,
+         force_dynamic: bool = False,
          scan_mode: str | None = None, progress: Progress | None = None) -> ScanResult:
     """Run ingestion, static analysis, the decision gate and (optionally) the sandbox.
 
@@ -174,10 +185,11 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
                 pass
 
     if scan_mode is not None:
-        if scan_mode not in {"quick", "sandbox", "deep"}:
-            raise ValueError("scan_mode must be quick, sandbox, or deep")
-        dynamic = scan_mode in {"sandbox", "deep"}
+        if scan_mode not in SCAN_MODES:
+            raise ValueError("scan_mode must be one of: " + ", ".join(SCAN_MODES))
+        dynamic = scan_mode in {"smart", "sandbox", "deep"}
         force_dynamic = scan_mode in {"sandbox", "deep"}
+    smart = scan_mode == "smart"
     scan_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
     base = workspace_base or Path(tempfile.mkdtemp(prefix="agentguard-run-"))
@@ -227,18 +239,21 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
     for run in tool_runs:  # surface real scanner failures instead of hiding them
         if run.status == "failed":
             stages[run.tool]["reason"] = run.error or "scanner failed"
-    if dynamic or force_dynamic or demo_dynamic:
+    if dynamic or force_dynamic:
         say("gate", "Deciding whether runtime verification is needed")
         decision = decide(findings, has_executable_content=_has_executable_content(root))
         gate_payload = {"escalate": decision.escalate, "reason": decision.reason,
-                        "forced": bool(force_dynamic or demo_dynamic)}
-        if demo_dynamic:
-            dynamic_result = run_demo(root)
-            findings.extend(dynamic_result.findings)
-            dynamic_payload = dynamic_result.to_dict()
-            stages["dynamic"] = {"status": "complete", "synthetic": True}
-            status = "partial" if status == "partial" else "complete"
-        elif force_dynamic or decision.escalate:
+                        "forced": bool(force_dynamic)}
+        if smart and (skip_reason := _smart_skip_reason(findings, status, root)):
+            gate_payload = {"escalate": False, "reason": skip_reason, "forced": False, "smart": True}
+            dynamic_payload = {"status": "skipped", "monitoring_tier": "not_active", "finding_count": 0,
+                               "findings": [], "events": [], "evidence_counts": {}, "coverage": {},
+                               "monitors": {}, "error": None}
+            stages["dynamic"] = {"status": "skipped", "reason": skip_reason}
+        elif force_dynamic or smart or decision.escalate:
+            if smart:
+                gate_payload = {"escalate": True, "smart": True, "forced": False,
+                                "reason": "Static analysis was not conclusive, so the skill also runs in the sandbox."}
             say("sandbox", "Starting Kubernetes sandbox verification")
             try:
                 dynamic_result = run_dynamic(root, progress=lambda message: say("sandbox", message),

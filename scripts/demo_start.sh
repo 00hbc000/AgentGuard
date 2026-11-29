@@ -28,7 +28,7 @@ red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 step()  { printf '\n== %s\n' "$*"; }
 ok()    { green "   OK   $*"; }
 warn()  { printf '\033[33m   WARN %s\033[0m\n' "$*"; }
-fail()  { red "   FAIL $*"; echo; red "Fix the line above, then run this script again. Quick (static) scans still work without Kubernetes:"; red "   python -m agentguard.cli web --host 0.0.0.0 --port $PORT"; exit 1; }
+fail()  { red "   FAIL $*"; echo; red "Fix the line above, then run this script again. Static-only scans still work without Kubernetes:"; red "   python -m agentguard.cli web --host 0.0.0.0 --port $PORT"; exit 1; }
 
 step "1/7 Clean shell"
 # Old handoff exports break things (Ollama replaced the sandbox harness; stale scanner paths hid the installs).
@@ -74,9 +74,9 @@ else
 fi
 if kubectl -n agentguard-sandbox get deployment agentguard-sink >/dev/null 2>&1; then
   kubectl -n agentguard-sandbox rollout status deployment/agentguard-sink --timeout=120s >/dev/null 2>&1 \
-    && ok "sink running" || warn "sink not ready yet; the first Sandbox Scan re-applies and waits for it"
+    && ok "sink running" || warn "sink not ready yet; the first sandbox scan re-applies and waits for it"
 else
-  ok "sink not deployed yet (the first Sandbox Scan creates it)"
+  ok "sink not deployed yet (the first sandbox scan creates it)"
 fi
 kubectl -n agentguard-sandbox delete pod -l agentguard.io/role=skill-sandbox --ignore-not-found --wait=false >/dev/null 2>&1 \
   && ok "no leftover sandbox pods" || true
@@ -86,7 +86,7 @@ tag="$($PY -m agentguard.cli prepare-sandbox 2>/dev/null | tail -n 1)" || tag=""
 [ -n "$tag" ] && ok "images ready (tag $tag)" || fail "prepare-sandbox failed; run: $PY -m agentguard.cli prepare-sandbox"
 
 step "6/7 Cisco + NVIDIA scanners"
-$PY -m agentguard.cli scanners || warn "a scanner is missing; run: bash scripts/install_scanners.sh  (Quick scans still work with the native rules)"
+$PY -m agentguard.cli scanners || warn "a scanner is missing; run: bash scripts/install_scanners.sh  (Static-only scans still work with the native rules)"
 
 if [ "$VERIFY" = 1 ]; then
   step "Acceptance test on the real cluster (this runs five sandbox scans)"

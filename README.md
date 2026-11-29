@@ -7,15 +7,18 @@ skill with honeypot credentials and watches what it does. It is modelled on the 
 
 ## Scan modes
 
-| Mode | What runs | Skill code executed? |
-|---|---|---|
-| **Quick** (`--mode quick`) | ingestion, native rules AG001-AG011, optional Cisco/NVIDIA | never |
-| **Sandbox** (`--mode sandbox`) | Quick + the skill runs inside an isolated kind pod with decoy credentials | only in the pod |
-| **Deep** (`--mode deep`) | Sandbox, plus the optional Ollama agent as a separate time-bounded phase after the scripted run (only if `AGENTGUARD_AGENT_MODE=ollama`) | only in the pod |
+The dashboard has three buttons; the CLI has the same modes (`--mode`).
+
+| Button | CLI | What runs | Skill code executed? |
+|---|---|---|---|
+| **Smart scan** (recommended) | `smart` | Static first. If static analysis already proves the skill malicious (CRITICAL from two independent engines), it stops. Otherwise the skill also runs in the sandbox. A skill with no scripts skips the sandbox too, since there is nothing to run. | only in the pod, only when needed |
+| **Static only** | `quick` | ingestion, native rules AG001-AG011, Cisco, NVIDIA | never |
+| **Static + dynamic** | `sandbox` | Static + the skill always runs inside an isolated kind pod with decoy credentials | only in the pod |
+| *(Advanced checkbox)* | `deep` | Static + dynamic, plus the optional Ollama agent as a separate time-bounded phase (only if `AGENTGUARD_AGENT_MODE=ollama`) | only in the pod |
 
 Every report ends in a plain-language **verdict**: `malicious` (proven at runtime, or CRITICAL from at least two engines), `high_risk` (including a CRITICAL from a single engine),
 `suspicious`, `low_risk`, `no_findings` or `inconclusive`. `no_findings` is never "safe"; and a
-Sandbox Scan that could not run, or found no command to run, is `inconclusive`, not clean.
+sandbox run that could not start, or found no command to run, is `inconclusive`, not clean.
 
 ## Scope
 
@@ -91,17 +94,11 @@ python -m agentguard.cli scan \
 
 Exit codes: `0` is below the configured threshold, `1` meets it, and `2` means malformed input, incomplete analysis, or scanner error. Use `--fail-on-severity INFO|LOW|MEDIUM|HIGH|CRITICAL` to change the threshold.
 
-Choose a mode with `--mode quick|sandbox|deep`. The older flags still work: `--dynamic` runs the sandbox when the
+Choose a mode with `--mode quick|smart|sandbox|deep` (see the table above). The lower-level flags still work: `--dynamic` runs the sandbox when the
 decision gate escalates (any HIGH/MEDIUM evidence, or a clean skill that ships scripts), `--force-dynamic` always runs it.
 
 ```bash
 python -m agentguard.cli scan samples/runtime-exfil-evasive --no-external --mode sandbox --output runs/evasive
-```
-
-For UI testing without executing a skill or claiming Kubernetes telemetry, use the explicitly synthetic demo:
-
-```bash
-python -m agentguard.cli scan fixtures/safe-minimal --no-external --demo-dynamic --output runs/demo
 ```
 
 The real dynamic runner requires a kind cluster, Docker, kubectl and a NetworkPolicy-enforcing CNI (Calico).
@@ -117,11 +114,11 @@ executed, and the verdict is `inconclusive`. How the evidence works, and what it
 python -m agentguard.cli web --host 0.0.0.0 --port 8080      # data in runs/web (or --data-dir)
 ```
 
-- **Scan**: URL or sample library, Quick / Sandbox / Deep Trace, live stage timeline, cancel, JSON/HTML download.
+- **Scan**: paste a URL (or pick one of the recommended malicious test skills), then press Smart scan, Static only or Static + dynamic. Live stage timeline, cancel, JSON/HTML download. The report opens with the verdict and counts; findings and evidence are underneath.
 - **Batch**: many URLs or `sample:ID` entries; a repository URL expands into every skill it contains (up to 50);
   known samples show *detected / missed / false positive* against their expected label; CSV export.
 - **History**: every scan and batch is stored on disk and survives restarts (jobs running during a restart become `interrupted`).
-- Scans run as subprocesses; Sandbox scans run one at a time because the sink and policies are shared.
+- Scans run as subprocesses; scans that may use the sandbox (Smart, Static + dynamic) run one at a time because the sink and policies are shared.
 
 The dashboard only accepts public HTTPS GitHub/GitLab/Bitbucket URLs and library samples, never local paths.
 
@@ -149,7 +146,7 @@ Cisco/NVIDIA scanners or a human.
 
 `samples/` holds synthetic fixtures with known outcomes (see [samples/README.md](samples/README.md)); the dashboard's
 sample library also links public malicious corpora and benign controls. One sample, `runtime-exfil-evasive`, is invisible to
-AgentGuard's own static rules (Cisco and NVIDIA do flag it) and is *proven* malicious only by a Sandbox Scan.
+AgentGuard's own static rules (Cisco and NVIDIA do flag it) and is *proven* malicious only at runtime (Smart scan or Static + dynamic).
 
 ## Output
 
@@ -164,9 +161,3 @@ pytest -q
 `scripts/verify_sandbox.py` is the acceptance check for a machine with docker, kind and kubectl. The unit tests run
 without Kubernetes: `test_sandbox_harness.py` runs the in-pod harness, runtime guard, canaries and sink for real, and
 `test_runner_fake_cluster.py` drives the host-side runner through a fake `kubectl`.
-
-The benchmark-driven test protocol is documented in [docs/TESTING-PROTOCOL.md](docs/TESTING-PROTOCOL.md). MaliciousAgentSkillsBench labels are not executable skill packages and must not be used as direct scan inputs.
-
-## Team handoff
-
-See [docs/TEAM-HANDOFF.md](docs/TEAM-HANDOFF.md) for cloning the shared branch, setting up Kali/Windows environments, running tests, configuring external scanners, and starting the findings dashboard.

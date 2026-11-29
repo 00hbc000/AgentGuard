@@ -1,5 +1,4 @@
 import json
-import os
 import stat
 import threading
 import time
@@ -160,7 +159,8 @@ def test_pages_render(api):
         status, body, _ = api("GET", path)
         assert status == 200 and b"AgentGuard" in body
     status, body, _ = api("GET", "/")
-    assert b'value="quick" checked' in body  # quick is the default mode
+    for label in (b"Smart scan", b"Static only", b"Static + dynamic"):
+        assert label in body
 
 
 def test_api_rejects_form_posts_local_paths_and_bad_ids(api):

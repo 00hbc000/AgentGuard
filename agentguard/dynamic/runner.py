@@ -3,11 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import tarfile
-import time
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
@@ -499,14 +497,3 @@ def run(root: Path, progress: Callable[[str], None] | None = None, deep: bool = 
         if tetragon_stream is not None:
             _finish_tetragon_stream(tetragon_stream, pod)
         _run(["kubectl", "-n", namespace, "delete", "pod", pod, "--ignore-not-found=true", "--wait=false", "--grace-period=1"], timeout=30)
-
-
-def run_demo(root: Path) -> DynamicResult:
-    """Return a clearly synthetic result for UI and collector demonstrations."""
-    if not root.is_dir():
-        raise DynamicUnavailable(f"Dynamic sandbox input is not a directory: {root}")
-    return collect_events(
-        [{"type": "honeypot_exfiltration", "honeypot_hit": True, "path": "/honeypots/aws-credentials",
-          "destination": "demo-sink.invalid", "synthetic": True}],
-        monitoring_tier="demo_synthetic",
-    )
