@@ -340,3 +340,35 @@ def test_a_missing_command_is_explained_to_the_model_instead_of_retried(agent_en
     finally:
         fake.close()
     assert "'agentguard-no-such-tool' is not installed in this sandbox" in fake.prompts[1]
+
+
+def test_a_script_that_times_out_is_a_result_and_is_not_run_again(agent_env, monkeypatch):
+    # Real qwen2.5:3b run on a persistence/C2 skill: the script waited past the limit; the old harness treated that as an
+    # error, the model retried the identical script three times (90 s) and was then told it had "not run any script".
+    skill, tmp = agent_env
+    (skill / "slow.py").write_text("import time\nprint('started', flush=True)\ntime.sleep(60)\n")
+    monkeypatch.setattr(agent_executor, "_RUN_LIMIT_SECONDS", 1)
+    slow = {"tool": "run_python", "arguments": {"script": str(skill / "slow.py")}}
+    fake = _FakeOllama([slow, slow, {"tool": "done", "arguments": {}}])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    events = _events(tmp)
+    runs = [e for e in events if e.get("tool") == "run_python"]
+    assert len(runs) == 1 and runs[0]["timed_out"] is True and "started" in runs[0]["output"]
+    assert not [e for e in events if e["type"] == "agent_error"]                        # not an error
+    assert not [e for e in events if e["type"] == "agent_nudge" and "before running" in e["reason"]]  # it did run a script
+    assert "did not finish within 1 seconds" in fake.prompts[1] and "You already ran exactly that" in fake.prompts[2]
+
+
+def test_agent_runs_that_fail_or_time_out_are_counted_like_scripted_ones():
+    from agentguard.dynamic.collector import coverage_from_events
+
+    events = [{"type": "skill_command", "command": ["python", "a.py"], "exit_code": 1},
+              {"type": "agent_action", "tool": "run_python", "exit_code": 124, "timed_out": True},
+              {"type": "agent_action", "tool": "run_python", "exit_code": 0},
+              {"type": "agent_action", "tool": "done"}]
+    coverage = coverage_from_events(events)
+    assert (coverage["commands_run"], coverage["commands_failed"], coverage["timed_out"]) == (3, 2, 1)

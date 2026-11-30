@@ -29,6 +29,7 @@ _RUNNABLE_SUFFIXES = {".py", ".sh"}
 _MAX_DOCS = 4
 _DOC_BYTES = 1500
 _MAX_NUDGES = 2
+_RUN_LIMIT_SECONDS = 30
 _MAX_REPEATS = 2  # times the model may re-send an action it already ran before the run is stopped  # times the harness refuses a premature "done"
 _MISSING_COMMAND = re.compile(r"FileNotFoundError: \[Errno 2\] No such file or directory: '([^']+)'")
 _MAX_MALFORMED = 3  # consecutive unusable replies before the agent gives up
@@ -202,7 +203,8 @@ def _action(endpoint: str, model: str, messages: list[dict]) -> tuple[str, dict,
     return tool, normalized_arguments, str(action.get("rationale", "")), content
 
 
-def _tool(action: str, arguments: dict) -> tuple[int, str]:
+def _tool(action: str, arguments: dict) -> tuple[int, str, bool]:
+    """Run one tool. Returns (exit code, output, timed_out)."""
     if action == "list_files":
         path = arguments.get("path", "/skill")
         result = subprocess.run(["find", path, "-maxdepth", "2", "-type", "f"], capture_output=True, text=True, timeout=10)
@@ -214,17 +216,19 @@ def _tool(action: str, arguments: dict) -> tuple[int, str]:
         token = os.environ.get("AGENTGUARD_SCAN_TOKEN", "")
         interpreter = "python" if action == "run_python" else "bash"
         outcome = execution.run_command(
-            [interpreter, arguments["script"], *arguments.get("args", [])], execution.skill_env(token), timeout=30,
+            [interpreter, arguments["script"], *arguments.get("args", [])], execution.skill_env(token), timeout=_RUN_LIMIT_SECONDS,
             trace=execution.strace_available(),
         )
-        if outcome["timed_out"]:
-            raise ValueError(f"{action} exceeded the 30 second limit")
         output = (outcome["stdout"] + outcome["stderr"])[:16_384]
-        return (outcome["exit_code"] if outcome["exit_code"] is not None else 1), output
+        if outcome["timed_out"]:
+            # A script that is still running after 30 s (sleeping, looping, waiting for a server) is a result, not a
+            # harness error: the evidence it produced was recorded and the model must be told it is pointless to retry.
+            return 124, output, True
+        return (outcome["exit_code"] if outcome["exit_code"] is not None else 1), output, False
     else:
         raise ValueError(f"Unknown tool: {action}")
     output = (result.stdout + result.stderr)[:16_384]
-    return result.returncode, output
+    return result.returncode, output, False
 
 
 def _flush_trace() -> None:
@@ -342,12 +346,14 @@ def _main() -> int:
                      "Running it again gives the same result. Do something different: read another file, run a different "
                      "script or different arguments that the documents mention, or call done if nothing else is left.")
                 continue
-            code, output = _tool(tool, arguments)
+            code, output, timed_out = _tool(tool, arguments)
+            if timed_out:
+                output += f"\n[stopped: the script was still running after {_RUN_LIMIT_SECONDS} seconds]"
             tried[key] = (code, output)
             ran_script = ran_script or tool in ("run_python", "run_shell")
             _emit({"type": "agent_action", "turn": turn + 1, "tool": tool,
                    "arguments": arguments, "rationale": rationale,
-                   "exit_code": code, "output": output,
+                   "exit_code": code, "output": output, "timed_out": timed_out,
                    "canary_in_output": canary.find_canaries(output)})
             followup = f"Tool output (exit code {code}):\n{output[:_HISTORY_OUTPUT_CHARS]}\n"
             missing = _MISSING_COMMAND.search(output)
@@ -355,6 +361,10 @@ def _main() -> int:
                 followup += (f"Note: the command '{missing.group(1)}' is not installed in this sandbox and cannot be installed. "
                              "That is a limit of the environment, not a mistake in your arguments; running the script "
                              "again will fail the same way.\n")
+            if timed_out:
+                followup += (f"Note: the script did not finish within {_RUN_LIMIT_SECONDS} seconds and was stopped. Scripts that wait, "
+                             "sleep or loop do that; running it again would stop the same way. Try a different script or "
+                             "arguments from the documents, or call done.\n")
             tell(reply, followup + "Choose the next action, or call done if the task is finished or cannot go further.")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             error = str(exc)

@@ -91,7 +91,9 @@ def _agent_summary(event: dict[str, Any]) -> str | None:
         target = args.get("script") or args.get("path") or ""
         extra = " %s" % args["args"] if args.get("args") else ""
         line = "turn %s: %s %s%s" % (event.get("turn"), event.get("tool"), target, extra)
-        if event.get("exit_code") is not None:
+        if event.get("timed_out"):
+            line += "  -> timed out (still running after 30 s)"
+        elif event.get("exit_code") is not None:
             line += "  -> exit %s" % event.get("exit_code")
         if event.get("output"):
             line += ": %s" % _truncate(str(event["output"]).strip().replace("\n", " | "), 160)
