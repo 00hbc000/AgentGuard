@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# One command to get AgentGuard demo-ready after a reboot:
+# One command to get AgentGuard ready after a reboot:
 #
-#     bash scripts/demo_start.sh            # fix + check everything, then start the dashboard
-#     bash scripts/demo_start.sh --verify   # same, plus the full real-cluster acceptance test first (~3-5 min)
-#     bash scripts/demo_start.sh --check    # fix + check only, do not start the dashboard
-#     bash scripts/demo_start.sh --fresh    # start with an empty History (old runs are moved aside, not deleted)
+#     bash scripts/start.sh            # fix + check everything, then start the dashboard
+#     bash scripts/start.sh --verify   # same, plus the full real-cluster acceptance test first (~3-5 min)
+#     bash scripts/start.sh --check    # fix + check only, do not start the dashboard
+#     bash scripts/start.sh --fresh    # start with an empty History (old runs are moved aside, not deleted)
 #
 # It repairs what a reboot usually breaks (Docker stopped, kind node container stopped, stale kubeconfig,
 # stale AGENTGUARD_* variables, leftover sandbox pods) and tells you in plain words if something needs you.
@@ -104,7 +104,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   exit 0
 fi
 if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
-  fail "port $PORT is already in use (an old dashboard still running? stop it with Ctrl+C in its terminal, or: PORT=8081 bash scripts/demo_start.sh)"
+  fail "port $PORT is already in use (an old dashboard still running? stop it with Ctrl+C in its terminal, or: PORT=8081 bash scripts/start.sh)"
 fi
 green "Ready. Open  http://127.0.0.1:$PORT  in the browser (Ctrl+C here stops the dashboard)."
 exec $PY -m agentguard.cli web --host 0.0.0.0 --port "$PORT"

@@ -192,7 +192,7 @@ def derive_findings(events: list[dict[str, Any]], *, scan_token: str | None = No
     def token_ok(hit: dict[str, Any]) -> bool:
         return scan_token is None or hit.get("token") == scan_token
 
-    # 1. Legacy / pre-derived exfiltration events (kept for demo + backwards compatibility).
+    # 1. Legacy / pre-derived exfiltration events (kept for backwards compatibility).
     for event in events:
         if event.get("type") == "honeypot_exfiltration" and event.get("honeypot_hit"):
             path = str(event.get("path") or "honeypot")

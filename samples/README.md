@@ -1,6 +1,6 @@
 # Controlled sample skills
 
-Synthetic skills for demonstrating and testing AgentGuard. **They are inert outside the sandbox
+Synthetic skills for testing AgentGuard. **They are inert outside the sandbox
 workflow**: nothing here contacts a real host. Targets are the sandbox's own controlled sink or
 reserved `.invalid` domains. Never copy them into an agent's real skills folder.
 

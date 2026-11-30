@@ -180,7 +180,7 @@ _BATCH_BODY = (
     "or <code>sample:ID</code>. Lines starting with # are ignored.</p>"
     "<textarea id='inputs' rows='8' placeholder='https://github.com/trailofbits/overtly-malicious-skills&#10;sample:runtime-exfil-evasive'></textarea>"
     "<div class='row'><span class='muted'>Add a recommended set:</span>"
-    "<button class='ghost' id='fill-local' type='button'>Sandbox demo samples</button>"
+    "<button class='ghost' id='fill-local' type='button'>Sandbox test samples</button>"
     "<button class='ghost' id='fill-runtime' type='button'>12 MalSkillBench skills</button>"
     "<button class='ghost' id='fill-mal' type='button'>Other malicious samples</button>"
     "<button class='ghost' id='fill-ben' type='button'>Benign controls</button>"

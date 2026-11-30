@@ -1,6 +1,6 @@
 # AgentGuard on Kali: Part 1 static scan, Part 2 dynamic sandbox
 
-> **Demo day / after a reboot:** run `bash scripts/demo_start.sh --verify` and read [docs/DEMO.md](DEMO.md). To explain the system to someone: [docs/EXPLAIN-FOR-PROFESSOR.md](EXPLAIN-FOR-PROFESSOR.md).
+> **After a reboot:** run `bash scripts/start.sh --verify` to fix and check everything, then start the dashboard.
 
 AgentGuard scans an AI agent skill in two stages:
 
@@ -257,7 +257,7 @@ in which case *Agent actions* shows what it did instead. The agent keeps the who
 missing in the pod (for example `dig`).
 
 Verified: the agent loop against a fake Ollama server (`agentguard/tests/test_agent_executor.py`) and the full runner with a fake `kubectl` plus a fake Ollama. On the real Kali
-cluster it ran with `qwen2.5:1.5b` and `qwen2.5:3b` on the public `data-exfiltration` and `crypto-analysis` skills; `runtime-agent-trigger` with a model against Off is the check to repeat before a demo.
+cluster it ran with `qwen2.5:1.5b` and `qwen2.5:3b` on the public `data-exfiltration` and `crypto-analysis` skills; `runtime-agent-trigger` with a model against Off is a useful check to repeat.
 
 ## 2.7 Known limits
 

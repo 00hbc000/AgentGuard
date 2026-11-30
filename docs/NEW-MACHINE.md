@@ -64,7 +64,7 @@ python -m agentguard.cli prepare-sandbox
 python scripts/verify_sandbox.py     # must end with ALL CHECKS PASSED
 ```
 
-## 7. AI agent (optional but expected in the demo)
+## 7. AI agent (optional)
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
@@ -74,10 +74,8 @@ ollama pull qwen2.5:3b
 python -m agentguard.cli agent-check # READY
 ```
 
-## 8. Start the demo
+## 8. Start the dashboard
 
 ```bash
-bash scripts/demo_start.sh --verify
+bash scripts/start.sh --verify
 ```
-
-Then follow [DEMO.md](DEMO.md).
