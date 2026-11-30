@@ -272,8 +272,10 @@ def _compact_tetragon(event: dict, pod: str) -> dict | None:
     body = event[kind]
     process = body.get("process") or {}
     binary = str(process.get("binary") or "")
-    if binary in _TETRAGON_NOISE_BINARIES:
-        return None
+    parent_binary = str((body.get("parent") or {}).get("binary") or "")
+    if binary in _TETRAGON_NOISE_BINARIES or binary.startswith("/kind/") or parent_binary.startswith("/kind/") \
+            or parent_binary.endswith("/runc"):
+        return None  # the node's container start-up, not the skill
     compact = {"type": "tetragon", "pod": pod, "kind": kind.replace("process_", ""), "binary": binary,
                "arguments": str(process.get("arguments") or ""), "uid": process.get("uid"),
                "parent": str((body.get("parent") or {}).get("binary") or ""), "time": event.get("time")}

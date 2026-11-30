@@ -275,8 +275,11 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
             stages["dynamic"] = {"status": "skipped", "reason": skip_reason}
         elif force_dynamic or smart or decision.escalate:
             if smart:
+                why = decision.reason.rstrip(".") if decision.escalate else (
+                    "the static findings are suspicious but do not prove malice by themselves")
                 gate_payload = {"escalate": True, "smart": True, "forced": False,
-                                "reason": "Static analysis was not conclusive, so the skill also runs in the sandbox."}
+                                "reason": f"Static analysis was not conclusive ({why}), so the skill also runs in the sandbox "
+                                          "to look for runtime proof."}
             say("sandbox", "Starting Kubernetes sandbox verification")
             try:
                 dynamic_result = run_dynamic(root, progress=lambda message: say("sandbox", message),

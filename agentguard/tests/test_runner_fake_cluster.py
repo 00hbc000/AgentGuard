@@ -365,3 +365,13 @@ def test_tetragon_read_failure_gives_no_events_instead_of_crashing(monkeypatch):
     monkeypatch.setattr(runner, "_run", boom)
     monkeypatch.setattr(runner.time, "sleep", lambda s: None)
     assert runner._finish_tetragon_stream(dt.datetime.now(dt.timezone.utc), "p") == []
+
+
+def test_node_container_startup_processes_are_not_shown_as_skill_activity():
+    pod = {"namespace": "agentguard-sandbox", "name": "p"}
+    startup = {"process_exec": {"process": {"binary": "/usr/bin/jq", "arguments": "-r .bundle", "pod": pod},
+                                "parent": {"binary": "/kind/bin/mount-product-files.sh"}}}
+    runc_child = {"process_exec": {"process": {"binary": "/kind/bin/mount-product-files.sh", "pod": pod}, "parent": {"binary": "/usr/local/sbin/runc"}}}
+    assert runner._compact_tetragon(startup, "p") is None and runner._compact_tetragon(runc_child, "p") is None
+    skill = {"process_exec": {"process": {"binary": "/usr/bin/tar", "arguments": "xf - -C /skill", "pod": pod}, "parent": {"binary": "/usr/local/bin/containerd-shim-runc-v2"}}}
+    assert runner._compact_tetragon(skill, "p")["binary"] == "/usr/bin/tar"

@@ -75,6 +75,8 @@ def _agent_summary(event: dict[str, Any]) -> str | None:
         return "model=%s endpoint=%s" % (event.get("model"), event.get("endpoint"))
     if kind == "agent_skipped":
         return "skipped: %s" % _truncate(event.get("reason"), 200)
+    if kind == "agent_nudge":
+        return "sent back to work: %s" % event.get("reason")
     if kind == "agent_limit":
         return "stopped at the %s-turn limit" % event.get("max_turns")
     if kind == "agent_error":

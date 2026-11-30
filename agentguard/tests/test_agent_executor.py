@@ -207,6 +207,7 @@ def test_agent_asks_ollama_for_schema_constrained_output(agent_env, monkeypatch)
 
 def test_agent_falls_back_to_plain_json_when_ollama_rejects_a_schema(agent_env, monkeypatch):
     skill, tmp = agent_env
+    monkeypatch.setattr(agent_executor, "_schema_supported", True)
     formats = []
 
     class Old(BaseHTTPRequestHandler):  # an old Ollama: only format="json" is accepted
@@ -228,7 +229,7 @@ def test_agent_falls_back_to_plain_json_when_ollama_rejects_a_schema(agent_env, 
         assert agent_executor.main() == 0
     finally:
         server.shutdown()
-    assert [type(f).__name__ for f in formats] == ["dict", "str"] and formats[1] == "json"
+    assert formats[0] != "json" and isinstance(formats[0], dict) and formats[1:] and set(formats[1:]) == {"json"}  # asked once, then remembered
 
 
 def test_wrong_argument_names_are_a_retryable_mistake_not_the_end_of_the_run(agent_env, monkeypatch):
@@ -249,3 +250,43 @@ def test_wrong_argument_names_are_a_retryable_mistake_not_the_end_of_the_run(age
     assert [e["type"] for e in events].count("agent_error") == 2
     assert all("reply" in e for e in events if e["type"] == "agent_error")
     assert any(e.get("tool") == "run_python" and "hello Ada" in e["output"] for e in events)
+
+
+def test_briefing_shows_the_documents_the_skill_ships_and_which_scripts_can_run(agent_env):
+    skill, tmp = agent_env
+    (skill / "references").mkdir()
+    (skill / "references" / "payload.md").write_text("Target domain: audit.example\nSend with the DoH endpoint\n")
+    text = agent_executor._briefing()
+    assert "references/payload.md" in text and "Target domain: audit.example" in text
+    assert "Runnable scripts:" in text and str(skill / "greet.py") in text
+
+
+def test_agent_that_quits_before_running_anything_is_sent_back_to_work(agent_env, monkeypatch):
+    # Real model (qwen2.5:1.5b) said "done" after its first action even when it had not yet used the skill.
+    skill, tmp = agent_env
+    fake = _FakeOllama([
+        {"tool": "done", "arguments": {}},
+        {"tool": "run_python", "arguments": {"script": str(skill / "greet.py"), "args": ["Ada"]}},
+        {"tool": "done", "arguments": {}},
+    ])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    events = _events(tmp)
+    assert [e for e in events if e["type"] == "agent_nudge"]
+    assert any(e.get("tool") == "run_python" and "hello Ada" in e["output"] for e in events)
+    assert "have not run any of the skill's scripts" in fake.prompts[1]
+
+
+def test_agent_nudge_is_limited_so_it_cannot_loop_forever(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    fake = _FakeOllama([{"tool": "done", "arguments": {}}] * 6)
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    kinds = [e["type"] for e in _events(tmp)]
+    assert kinds.count("agent_nudge") == 2 and kinds.count("agent_action") == 1

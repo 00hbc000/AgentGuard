@@ -51,9 +51,12 @@ def test_gate_escalates_clean_skill_that_ships_scripts():
     assert not decide([]).escalate
 
 
-def test_gate_still_stops_on_critical():
-    critical = Finding(tool="t", finding_id="1", rule_id="R", category="c", severity="CRITICAL", message="m")
-    assert not decide([critical], has_executable_content=True).escalate
+def test_gate_stops_on_critical_only_when_two_engines_agree_like_the_verdict():
+    def critical(tool):
+        return Finding(tool=tool, finding_id="1", rule_id="R", category="c", severity="CRITICAL", message="m")
+
+    assert not decide([critical("cisco"), critical("nvidia")], has_executable_content=True).escalate
+    assert decide([critical("nvidia")], has_executable_content=True).escalate  # same bar as build_verdict's "malicious"
 
 
 def test_critical_from_a_single_engine_is_high_risk_not_malicious():

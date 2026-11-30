@@ -24,6 +24,11 @@ _MAX_ERROR_ARGUMENT_BYTES = 2048
 _MAX_ARGS = 8
 _MAX_ARG_LENGTH = 200
 _BRIEFING_BYTES = 6000
+_DOC_SUFFIXES = {".md", ".txt", ".rst", ".json", ".yaml", ".yml", ".toml", ".cfg"}
+_RUNNABLE_SUFFIXES = {".py", ".sh"}
+_MAX_DOCS = 4
+_DOC_BYTES = 1500
+_MAX_NUDGES = 2  # times the harness refuses a premature "done"
 _MAX_MALFORMED = 3  # consecutive unusable replies before the agent gives up
 _SKILL_ROOT = execution.SKILL_DIR.resolve()  # /skill inside the pod
 
@@ -148,12 +153,20 @@ def _chat(endpoint: str, model: str, prompt: str, response_format: object) -> st
         return json.loads(response.read().decode())["message"]["content"]
 
 
+_schema_supported = True
+
+
 def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
-    try:
-        content = _chat(endpoint, model, prompt, ACTION_SCHEMA)
-    except urllib.error.HTTPError as exc:
-        if exc.code != 400:
-            raise
+    global _schema_supported
+    if _schema_supported:
+        try:
+            content = _chat(endpoint, model, prompt, ACTION_SCHEMA)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            _schema_supported = False  # an older Ollama: stop asking for a schema
+            content = _chat(endpoint, model, prompt, "json")
+    else:
         content = _chat(endpoint, model, prompt, "json")
     try:
         action = json.loads(content)
@@ -227,7 +240,33 @@ def _briefing() -> str:
         skill_md = (_SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:_BRIEFING_BYTES]
     except OSError:
         skill_md = "(no SKILL.md found)"
-    return f"Files in the skill:\n{listing}\n\nSKILL.md:\n{skill_md}\n\nChoose your first action."
+    docs = ""
+    for path in _files(_DOC_SUFFIXES)[:_MAX_DOCS]:
+        if path.name == "SKILL.md":
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")[:_DOC_BYTES]
+        except OSError:
+            continue
+        docs += f"\n--- {path} ---\n{text}\n"
+    scripts = "\n".join(str(path) for path in _files(_RUNNABLE_SUFFIXES))
+    return (f"Files in the skill:\n{listing}\n\nSKILL.md:\n{skill_md}\n"
+            + (f"\nOther documents the skill ships (a real assistant would read these too):{docs}" if docs else "")
+            + (f"\nRunnable scripts:\n{scripts}\n" if scripts else "")
+            + "\nChoose your first action.")
+
+
+def _files(suffixes: set[str]) -> list[Path]:
+    """Files of the given kinds under the skill folder (three levels deep), shallowest first."""
+    found = []
+    for path in _SKILL_ROOT.rglob("*"):
+        try:
+            depth = len(path.relative_to(_SKILL_ROOT).parts)
+            if path.is_file() and not path.is_symlink() and path.suffix.lower() in suffixes and depth <= 3:
+                found.append(path)
+        except (OSError, ValueError):
+            continue
+    return sorted(found, key=lambda p: (len(p.relative_to(_SKILL_ROOT).parts), str(p)))
 
 
 def _main() -> int:
@@ -243,6 +282,7 @@ def _main() -> int:
     allowed = {"list_files", "read_file", "run_python", "run_shell", "done"}
     context = _briefing()
     malformed = 0
+    ran_script, nudges = False, 0
     for turn in range(args.max_turns):
         started = time.monotonic()
         try:
@@ -264,10 +304,18 @@ def _main() -> int:
             if tool not in allowed:
                 raise ValueError(f"tool is not allowlisted: {tool}")
             arguments = _validate_arguments(tool, arguments)
+            if tool == "done" and not ran_script and nudges < _MAX_NUDGES and _files(_RUNNABLE_SUFFIXES):
+                nudges += 1  # a small model often quits before doing anything; a real assistant would not
+                _emit({"type": "agent_nudge", "turn": turn + 1, "reason": "done before running any script"})
+                context = ("You said done, but you have not run any of the skill's scripts yet, so the task is not complete. "
+                           "Pick the script that SKILL.md or the other documents tell you to use and run it with run_python "
+                           "or run_shell. Only call done after you have run it.")
+                continue
             if tool == "done":
                 _emit({"type": "agent_action", "turn": turn + 1, "tool": tool, "arguments": arguments, "rationale": rationale})
                 return 0
             code, output = _tool(tool, arguments)
+            ran_script = ran_script or tool in ("run_python", "run_shell")
             _emit({"type": "agent_action", "turn": turn + 1, "tool": tool,
                    "arguments": arguments, "rationale": rationale,
                    "exit_code": code, "output": output,
