@@ -50,7 +50,7 @@ ok "Docker $(docker version --format '{{.Server.Version}}' 2>/dev/null)"
 
 step "3/7 kind cluster '$CLUSTER'"
 nodes="$(docker ps -a --filter "label=io.x-k8s.kind.cluster=$CLUSTER" --format '{{.Names}} {{.State}}')"
-[ -n "$nodes" ] || fail "no kind cluster named '$CLUSTER' exists (see docs/KALI-QUICKSTART.md section 2.1 to create it)"
+[ -n "$nodes" ] || fail "no kind cluster named '$CLUSTER' exists (run: bash scripts/setup_cluster.sh, see docs/NEW-MACHINE.md)"
 while read -r name state; do
   if [ "$state" != "running" ]; then
     warn "node container $name is $state; starting it"

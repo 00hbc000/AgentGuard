@@ -13,3 +13,7 @@ __pycache__/
 *.jsonl
 fixtures_external/
 .venvs/
+docs/video/slides/
+docs/video/audio/
+docs/video/clips/
+docs/video/clips.txt

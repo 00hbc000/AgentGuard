@@ -50,7 +50,7 @@ cd ~/AgentGuard
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt pytest
 python -m agentguard.tests.make_fixtures        # inert static fixtures (git-ignored)
-pytest -q                                       # expect: 116 passed (about 15 s)
+pytest -q                                       # expect: all tests pass (about 30 s)
 ```
 
 The suite is hermetic: it clears every `AGENTGUARD_*` variable itself, so your shell cannot change the result.
@@ -253,10 +253,11 @@ If Ollama is not ready the scan still completes with the scripted result and the
 
 Test it: scan `sample:runtime-agent-trigger` with **Static + dynamic** and the selector on **Off** (the scripted run only prints a usage line: no runtime finding), and again with
 a model selected (the agent reads SKILL.md, runs `notes.py sync`, the canary reaches the sink: CRITICAL). This depends on the model; a small model may fail to do it,
-in which case *Agent actions* shows what it did instead. That is not verified in development (no Ollama there); see the next paragraph.
+in which case *Agent actions* shows what it did instead. The agent keeps the whole conversation, refuses to repeat an action it already ran, treats a script that is still running after 30 s as a result, and is told when a command is
+missing in the pod (for example `dig`).
 
-Verified in development: the agent loop against a fake Ollama server (`agentguard/tests/test_agent_executor.py`) and the full runner with a fake `kubectl` plus a fake
-Ollama (`test_agent_triggers_what_the_scripted_harness_cannot_through_the_full_runner`). **Not yet verified against a real model on the Kali cluster.**
+Verified: the agent loop against a fake Ollama server (`agentguard/tests/test_agent_executor.py`) and the full runner with a fake `kubectl` plus a fake Ollama. On the real Kali
+cluster it ran with `qwen2.5:1.5b` and `qwen2.5:3b` on the public `data-exfiltration` and `crypto-analysis` skills; `runtime-agent-trigger` with a model against Off is the check to repeat before a demo.
 
 ## 2.7 Known limits
 
