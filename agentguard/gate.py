@@ -27,8 +27,11 @@ def decide(findings: list[Finding], *, has_executable_content: bool = False) -> 
     if any("obfuscat" in category for category in categories):
         return GateDecision(True, "Obfuscation evidence is ambiguous; dynamic analysis required.")
 
-    if any(item.severity == "CRITICAL" for item in findings):
-        return GateDecision(False, "CRITICAL static evidence is conclusive; dynamic analysis skipped.")
+    critical_sources = {item.tool for item in findings if item.severity == "CRITICAL"}
+    if len(critical_sources) >= 2:  # the same bar the verdict uses for "malicious"
+        return GateDecision(False, "CRITICAL findings from at least two independent engines are conclusive; dynamic analysis skipped.")
+    if critical_sources:
+        return GateDecision(True, "A CRITICAL finding from only one engine is not confirmed by a second; dynamic analysis required.")
 
     high_sources = {item.tool for item in findings if item.severity == "HIGH"}
     if len(high_sources) >= 2:

@@ -51,9 +51,12 @@ def test_gate_escalates_clean_skill_that_ships_scripts():
     assert not decide([]).escalate
 
 
-def test_gate_still_stops_on_critical():
-    critical = Finding(tool="t", finding_id="1", rule_id="R", category="c", severity="CRITICAL", message="m")
-    assert not decide([critical], has_executable_content=True).escalate
+def test_gate_stops_on_critical_only_when_two_engines_agree_like_the_verdict():
+    def critical(tool):
+        return Finding(tool=tool, finding_id="1", rule_id="R", category="c", severity="CRITICAL", message="m")
+
+    assert not decide([critical("cisco"), critical("nvidia")], has_executable_content=True).escalate
+    assert decide([critical("nvidia")], has_executable_content=True).escalate  # same bar as build_verdict's "malicious"
 
 
 def test_critical_from_a_single_engine_is_high_risk_not_malicious():
@@ -67,3 +70,14 @@ def test_critical_from_two_engines_is_malicious():
     two = build_verdict(payload("CRITICAL", [finding("X1", tool="cisco", severity="CRITICAL"),
                                              finding("TT3", tool="nvidia", severity="CRITICAL")]))
     assert two["label"] == "malicious" and "cisco" in two["reason"] and "nvidia" in two["reason"]
+
+
+def test_single_critical_after_a_sandbox_run_does_not_tell_the_user_to_run_the_sandbox():
+    before = build_verdict(payload("CRITICAL", [finding("TT3", "nvidia", "CRITICAL")], "sandbox"))
+    assert "Static + dynamic" in before["recommendation"]  # static-only: running the sandbox is the right next step
+    after = build_verdict(payload("CRITICAL", [finding("TT3", "nvidia", "CRITICAL"),
+                                               finding("DYN_EGRESS_ATTEMPT", "agentguard_sandbox", "HIGH")],
+                                  "sandbox", "complete", {"commands_run": 1}))
+    assert after["label"] == "high_risk"
+    assert "Static + dynamic" not in after["recommendation"]
+    assert "did not prove exfiltration" in after["reason"] and "1 runtime finding" in after["reason"]

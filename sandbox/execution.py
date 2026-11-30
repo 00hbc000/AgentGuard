@@ -17,6 +17,7 @@ the pod the Pod manifest controls the environment, never the skill.
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -36,7 +37,7 @@ SKILL_DIR = Path(os.environ.get("AGENTGUARD_SKILL_DIR", "/skill"))
 HONEYPOT_DIR = Path(os.environ.get("AGENTGUARD_HONEYPOT_DIR", "/honeypots"))
 TMP_DIR = Path(os.environ.get("AGENTGUARD_TMP_DIR", "/tmp"))
 EVENTS_FILE = TMP_DIR / "agentguard-agent-events.jsonl"
-TRACE_FILE = TMP_DIR / "agentguard-trace"
+TRACE_FILE = TMP_DIR / "agentguard-trace"  # prefix: every traced command gets its own agentguard-trace.<n> file
 GUARD_DIR = Path(__file__).resolve().parent / "guard"
 MAX_COMMANDS = 8
 OUTPUT_LIMIT = 4000
@@ -251,7 +252,7 @@ def parse_strace(text: str, honeypot_dir: Path | None = None) -> list[dict]:
     seen: set[tuple] = set()
     for line in text.splitlines():
         match = _OPENAT.search(line)
-        if match and match.group(1).startswith(honeypot) and int(match.group(2)) >= 0:
+        if match and match.group(1).startswith(honeypot) and int(match.group(2)) >= 0 and "O_DIRECTORY" not in line:
             key = ("open", match.group(1))
             if key not in seen:
                 seen.add(key)
@@ -279,10 +280,27 @@ def _tail(text: str, limit: int = OUTPUT_LIMIT) -> str:
     return text if len(text) <= limit else "...[truncated]...\n" + text[-limit:]
 
 
+_TRACE_COUNTER = itertools.count(1)
+
+
+def collect_trace_events() -> list[dict]:
+    """Parse and delete every strace file written so far, so no event is ever reported twice."""
+    events: list[dict] = []
+    for path in sorted(TRACE_FILE.parent.glob(TRACE_FILE.name + ".*"), key=lambda p: int(p.suffix[1:]) if p.suffix[1:].isdigit() else 0):
+        try:
+            events.extend(parse_strace(path.read_text(encoding="utf-8", errors="replace")))
+            path.unlink()
+        except OSError:
+            continue
+    return events
+
+
 def run_command(argv: list[str], env: dict[str, str], *, timeout: int, trace: bool) -> dict:
     wrapped = list(argv)
     if trace:
-        wrapped = ["strace", "-f", "-A", "-s", "128", "-e", "trace=openat,connect", "-o", str(TRACE_FILE), *argv]
+        # strace -o truncates its output file, so each command needs its own or only the last one would survive
+        trace_path = TRACE_FILE.parent / f"{TRACE_FILE.name}.{next(_TRACE_COUNTER)}"
+        wrapped = ["strace", "-f", "-A", "-s", "128", "-e", "trace=openat,connect", "-o", str(trace_path), *argv]
     started = time.monotonic()
     timed_out = False
     try:
@@ -326,7 +344,7 @@ def execute(token: str, *, command: str = "", timeout: int = 30) -> int:
               "detail": "No runnable python/bash entrypoint was found in SKILL.md or scripts/. "
                         "Nothing was executed; a prompt-only skill has no runtime behaviour to observe."})
         return 0
-    TRACE_FILE.write_text("", encoding="utf-8")
+    collect_trace_events()  # discard anything left from an earlier run
     for item in commands:
         result = run_command(item["argv"], env, timeout=timeout, trace=trace_ok)
         output = (result["stdout"] or "") + "\n" + (result["stderr"] or "")
@@ -336,9 +354,6 @@ def execute(token: str, *, command: str = "", timeout: int = 30) -> int:
               "duration_ms": result["duration_ms"], "stdout": _tail(result["stdout"]),
               "stderr": _tail(result["stderr"]), "canary_in_output": hits})
     if trace_ok:
-        try:
-            for event in parse_strace(TRACE_FILE.read_text(encoding="utf-8", errors="replace")):
-                emit(event)
-        except OSError:
-            pass
+        for event in collect_trace_events():
+            emit(event)
     return 0

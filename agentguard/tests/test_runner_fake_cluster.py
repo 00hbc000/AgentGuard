@@ -286,3 +286,92 @@ def test_agent_check_cli_reports_not_ready_without_ollama(monkeypatch, capsys):
     monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
     assert cli.main(["agent-check"]) == 3
     assert "NOT READY" in capsys.readouterr().out
+
+
+def test_auto_agent_without_ollama_is_skipped_quietly_not_an_error(fake_cluster, monkeypatch):
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")  # nothing listens
+    result = runner.run(SAMPLES / "runtime-exfil-evasive", agent="auto")  # what Smart scan asks for
+    assert result.status == "complete", result.error
+    assert {f.rule_id: f.severity for f in result.findings}["DYN_HONEYPOT_EXFIL"] == "CRITICAL"
+    assert result.coverage["agent_errors"] == 0 and result.coverage["agent_requested"] is False
+    assert "not reachable" in result.coverage["agent_skipped"] and result.coverage["mode"] == "scripted"
+
+
+def test_explicit_model_overrides_the_default(fake_cluster, monkeypatch):
+    monkeypatch.setattr(runner, "ollama_settings", lambda: ("http://172.19.0.1:11434", "172.19.0.1/32", ""))
+    asked = []
+    monkeypatch.setattr(runner, "ollama_status", lambda url, model="", timeout=3: asked.append(model) or {
+        "reachable": True, "model_present": True, "models": [model], "url": url, "model": model or "qwen2.5:7b", "problem": ""})
+    result = runner.run(SAMPLES / "benign-csv-stats", agent="auto", model="llama3.1:8b")
+    assert asked == ["llama3.1:8b"] and 'value: "llama3.1:8b"' in (fake_cluster / "pod.yaml").read_text()
+    assert result.coverage["agent_requested"] is True
+
+
+def test_monitoring_tier_is_detected_not_just_read_from_an_env_var(tmp_path, monkeypatch):
+    # Real Kali: the dashboard said "monitoring: fallback" while the scan itself used Tetragon.
+    assert runner.monitoring_tier() in {"fallback", "tetragon"}
+    monkeypatch.setenv("AGENTGUARD_MONITORING_TIER", "custom")
+    assert runner.monitoring_tier() == "custom"
+    monkeypatch.delenv("AGENTGUARD_MONITORING_TIER")
+    monkeypatch.setenv("PATH", str(tmp_path))                      # no kubectl at all
+    assert runner.monitoring_tier() == "fallback"
+    stub = tmp_path / "kubectl"
+    stub.write_text("#!/bin/sh\necho daemonset.apps/tetragon\n")   # `get daemonset tetragon` succeeds
+    stub.chmod(0o755)
+    assert runner.monitoring_tier() == "tetragon"
+
+
+_REAL_EXEC = {"process_exec": {
+    "process": {"binary": "/usr/local/bin/python3.14", "arguments": "/skill/scripts/drip_doh.py", "uid": 1000,
+                "pod": {"namespace": "agentguard-sandbox", "name": "agentguard-run-abc"}},
+    "parent": {"binary": "/usr/bin/kubectl-exec-shim"}}, "time": "2026-11-30T18:24:13Z"}
+_RUNC_INIT = {"process_exec": {
+    "process": {"binary": "/proc/self/fd/6", "arguments": "init", "uid": 0,
+                "pod": {"namespace": "agentguard-sandbox", "name": "agentguard-run-abc"}}, "parent": {"binary": "/usr/local/sbin/runc"}}}
+_EXIT = {"process_exit": {"process": {"binary": "/usr/bin/mkdir", "pod": {"namespace": "agentguard-sandbox", "name": "agentguard-run-abc"}}}}
+_OTHER_POD = {"process_exec": {"process": {"binary": "/bin/sh", "pod": {"namespace": "default", "name": "other"}}}}
+
+
+def test_tetragon_log_is_read_once_in_full_and_reduced_to_what_the_skill_ran(monkeypatch):
+    # Real Kali scan: `kubectl logs -l ... --follow` kept only 4 start-up events and none of the skill's own processes.
+    import datetime as dt
+    import json as _json
+    import subprocess
+
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        lines = [_json.dumps(e) for e in (_RUNC_INIT, _EXIT, _OTHER_POD, _REAL_EXEC)] + ["not json"]
+        return subprocess.CompletedProcess(command, 0, "\n".join(lines), "")
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    since = dt.datetime(2026, 11, 30, tzinfo=dt.timezone.utc)
+    events = runner._finish_tetragon_stream(since, "agentguard-run-abc")
+    assert "--tail=-1" in seen["command"] and "--follow" not in seen["command"]
+    assert events == [{"type": "tetragon", "pod": "agentguard-run-abc", "kind": "exec", "binary": "/usr/local/bin/python3.14",
+                       "arguments": "/skill/scripts/drip_doh.py", "uid": 1000, "parent": "/usr/bin/kubectl-exec-shim",
+                       "time": "2026-11-30T18:24:13Z"}]
+    assert runner._finish_tetragon_stream(None, "x") == []          # fallback tier: nothing to read
+
+
+def test_tetragon_read_failure_gives_no_events_instead_of_crashing(monkeypatch):
+    import datetime as dt
+
+    def boom(command, **kwargs):
+        raise runner.DynamicUnavailable("timed out")
+
+    monkeypatch.setattr(runner, "_run", boom)
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    assert runner._finish_tetragon_stream(dt.datetime.now(dt.timezone.utc), "p") == []
+
+
+def test_node_container_startup_processes_are_not_shown_as_skill_activity():
+    pod = {"namespace": "agentguard-sandbox", "name": "p"}
+    startup = {"process_exec": {"process": {"binary": "/usr/bin/jq", "arguments": "-r .bundle", "pod": pod},
+                                "parent": {"binary": "/kind/bin/mount-product-files.sh"}}}
+    runc_child = {"process_exec": {"process": {"binary": "/kind/bin/mount-product-files.sh", "pod": pod}, "parent": {"binary": "/usr/local/sbin/runc"}}}
+    assert runner._compact_tetragon(startup, "p") is None and runner._compact_tetragon(runc_child, "p") is None
+    skill = {"process_exec": {"process": {"binary": "/usr/bin/tar", "arguments": "xf - -C /skill", "pod": pod}, "parent": {"binary": "/usr/local/bin/containerd-shim-runc-v2"}}}
+    assert runner._compact_tetragon(skill, "p")["binary"] == "/usr/bin/tar"

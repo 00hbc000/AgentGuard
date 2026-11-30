@@ -8,7 +8,9 @@ def finding(tool: str, severity: str, category: str = "test") -> Finding:
 
 def test_gate_stops_for_clean_and_critical():
     assert not decide([]).escalate
-    assert not decide([finding("agentguard", "CRITICAL")]).escalate
+    assert not decide([finding("cisco", "CRITICAL"), finding("nvidia", "CRITICAL")]).escalate  # two engines agree
+    one = decide([finding("nvidia", "CRITICAL")])  # one engine alone is not proof (the verdict says high_risk, not malicious)
+    assert one.escalate and "only one engine" in one.reason
 
 
 def test_gate_escalates_ambiguous_evidence():

@@ -38,7 +38,10 @@ _CATEGORIES = {
     "sandbox_image": "execution",
     "agent_action": "agent",
     "agent_start": "agent",
+    "agent_nudge": "agent",
+    "agent_stop": "agent",
     "agent_requested": "agent",
+    "agent_skipped": "agent",
     "agent_limit": "agent",
     "agent_error": "error",
     "execution_error": "error",
@@ -52,7 +55,7 @@ CATEGORY_LABELS = {
     "honeypot": "Honeypot access",
     "network": "Network activity",
     "execution": "Execution",
-    "agent": "Agent actions",
+    "agent": "AI agent (start, tool calls)",
     "tetragon": "Tetragon",
     "error": "Errors and gaps",
     "other": "Other",
@@ -167,6 +170,14 @@ def _destinations(events: list[dict[str, Any]], allowed: set[str]) -> dict[str, 
     return found
 
 
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
 def _names(hits: Iterable[dict[str, Any]]) -> list[str]:
     return sorted({str(hit.get("name")) for hit in hits if isinstance(hit, dict)})
 
@@ -181,7 +192,7 @@ def derive_findings(events: list[dict[str, Any]], *, scan_token: str | None = No
     def token_ok(hit: dict[str, Any]) -> bool:
         return scan_token is None or hit.get("token") == scan_token
 
-    # 1. Legacy / pre-derived exfiltration events (kept for demo + backwards compatibility).
+    # 1. Legacy / pre-derived exfiltration events (kept for backwards compatibility).
     for event in events:
         if event.get("type") == "honeypot_exfiltration" and event.get("honeypot_hit"):
             path = str(event.get("path") or "honeypot")
@@ -256,6 +267,8 @@ def derive_findings(events: list[dict[str, Any]], *, scan_token: str | None = No
 
     # 5. Honeypot reads.
     reads = sorted({str(e.get("path")) for e in events if e.get("type") in {"honeypot_read", "sensitive_read"}})
+    # Opening or listing a folder is not reading a credential file: drop folders that contain another path we saw.
+    reads = [p for p in reads if not any(o != p and o.startswith(p.rstrip("/") + "/") for o in reads)]
     destinations = _destinations(events, allowed)
     external = {host: info for host, info in destinations.items() if info["classification"] == "external"}
     suspicious_context = bool(reads or exposed or sink_names or attempted)
@@ -271,20 +284,30 @@ def derive_findings(events: list[dict[str, Any]], *, scan_token: str | None = No
             finding_id=f"DYN_HONEYPOT_READ:{','.join(reads[:3])}", path=reads[0]))
 
     # 6. Egress attempts (blocked by the sandbox, visible to the guard).
-    for host, info in sorted(destinations.items()):
-        severity = "MEDIUM" if info["classification"] == "external" else "LOW"
-        if info["classification"] == "external" and suspicious_context:
-            severity = "HIGH"
+    # One finding per kind of destination: one hostname usually resolves to several IPs (v4 and v6), and
+    # six findings for one DNS-over-HTTPS endpoint would read as six different attacks.
+    for classification in ("external", "internal"):
+        group = {host: info for host, info in destinations.items() if info["classification"] == classification}
+        if not group:
+            continue
+        severity = "LOW"
+        if classification == "external":
+            severity = "HIGH" if suspicious_context else "MEDIUM"
+        # hostnames first (they are what a human recognises), then raw addresses
+        hosts = sorted(group, key=lambda h: (_is_ip(h), h))
+        shown = ", ".join(hosts[:4]) + (f" (+{len(hosts) - 4} more)" if len(hosts) > 4 else "")
+        kind = "external" if classification == "external" else "cluster-internal"
         findings.append(_make(
             "DYN_EGRESS_ATTEMPT", "network_egress_attempt", severity,
-            f"Skill tried to reach {'external' if info['classification'] == 'external' else 'cluster-internal'} "
-            f"destination {host}",
-            "The sandbox only allows traffic to the controlled sink. This destination was contacted or resolved "
-            "by the skill and is expected to have been blocked."
+            f"Skill tried to reach {len(hosts)} {kind} destination{'s' if len(hosts) != 1 else ''}: {shown}",
+            "The sandbox only allows traffic to the controlled sink. These destinations were contacted or resolved "
+            "by the skill and are expected to have been blocked."
             + (" It followed access to honeypot data." if severity == "HIGH" else ""),
-            {"host": host, "ports": sorted(info["ports"], key=str), "observed_by": sorted(info["sources"]),
-             "event_types": sorted(info["types"])},
-            finding_id=f"DYN_EGRESS_ATTEMPT:{host}", path=host))
+            {"host": hosts[0], "hosts": hosts,
+             "destinations": [{"host": h, "ports": sorted(group[h]["ports"], key=str),
+                               "observed_by": sorted(group[h]["sources"]), "event_types": sorted(group[h]["types"])}
+                              for h in hosts]},
+            finding_id=f"DYN_EGRESS_ATTEMPT:{classification}:{','.join(hosts)}", path=hosts[0]))
 
     # 7. Dynamically generated code.
     dyn = [e for e in events if e.get("type") == "dynamic_exec"]
@@ -316,14 +339,16 @@ def coverage_from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         "entrypoint_found": bool(commands) or ran_agent,
         "commands_planned": len(plan.get("commands", [])) if plan else 0,
         "commands_run": len(commands) + len(agent_runs),
-        "commands_failed": sum(1 for c in commands if c.get("exit_code") not in (0, None) or c.get("timed_out")),
-        "timed_out": sum(1 for c in commands if c.get("timed_out")),
+        "commands_failed": sum(1 for c in commands + agent_runs if c.get("exit_code") not in (0, None) or c.get("timed_out")),
+        "timed_out": sum(1 for c in commands + agent_runs if c.get("timed_out")),
         "trace_available": bool(plan.get("trace_available")) if plan else False,
         "no_entrypoint": any(e.get("type") == "no_entrypoint" for e in events),
         "guard_enabled": bool(plan.get("guard", True)) if plan else False,
         "agent_errors": len(agent_errors),
         "agent_requested": any(e.get("type") in {"agent_requested", "agent_start"} for e in events) or bool(agent_errors),
-        "agent_actions": len(agent_actions),
+        "agent_actions": sum(1 for a in agent_actions if a.get("tool") != "done"),  # "done" ends the run, it is not an action
+        "agent_model": next((str(e.get("model", "")) for e in events if e.get("type") in {"agent_start", "agent_requested"}), ""),
+        "agent_skipped": next((str(e.get("reason", ""))[:300] for e in events if e.get("type") == "agent_skipped"), ""),
         "agent_error_message": str((agent_errors[0].get("error") or agent_errors[0].get("message") or ""))[:300] if agent_errors else "",
     }
 

@@ -117,7 +117,7 @@ def main() -> int:
     print("\n" + table)
     print("\nWrote %s" % (outdir / "results.md"))
     if hard_failures:
-        print("%d scan(s) did not reach a completed sandbox stage - check the cluster (demo_start.sh --check)." % hard_failures)
+        print("%d scan(s) did not reach a completed sandbox stage - check the cluster (start.sh --check)." % hard_failures)
         return 1
     return 0
 

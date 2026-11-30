@@ -149,6 +149,22 @@ def _has_executable_content(root: Path) -> bool:
 
 Progress = Callable[[str, str], None]
 
+def _drop_duplicates(findings: list[Finding]) -> list[Finding]:
+    """Remove findings that are identical in every way that matters (same tool, rule, place, message and evidence).
+
+    An engine sometimes reports the same match twice; two matches on the same line stay, because the report shows
+    what each one matched.
+    """
+    seen: set[tuple] = set()
+    unique: list[Finding] = []
+    for finding in findings:
+        key = (finding.tool, finding.fingerprint, json.dumps(finding.evidence, sort_keys=True, default=str))
+        if key not in seen:
+            seen.add(key)
+            unique.append(finding)
+    return unique
+
+
 def _static_says_malicious(findings: list[Finding], status: str) -> bool:
     """True when the static findings alone already earn the ``malicious`` verdict."""
     from .verdict import build_verdict
@@ -171,7 +187,8 @@ def _smart_skip_reason(findings: list[Finding], status: str, root: Path) -> str 
 def scan(source: str, *, workspace_base: Path | None = None, include_external: bool = True,
          output_dir: Path | None = None, dynamic: bool = False,
          force_dynamic: bool = False,
-         scan_mode: str | None = None, progress: Progress | None = None) -> ScanResult:
+         scan_mode: str | None = None, agent: str | None = None, agent_model: str = "",
+         progress: Progress | None = None) -> ScanResult:
     """Run ingestion, static analysis, the decision gate and (optionally) the sandbox.
 
     ``progress(stage, message)`` is called as each stage starts so callers (CLI, dashboard)
@@ -189,6 +206,11 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
             raise ValueError("scan_mode must be one of: " + ", ".join(SCAN_MODES))
         dynamic = scan_mode in {"smart", "sandbox", "deep"}
         force_dynamic = scan_mode in {"sandbox", "deep"}
+    if agent not in (None, "auto", "on", "off"):
+        raise ValueError("agent must be auto, on or off")
+    # Smart scan uses the AI agent when Ollama is ready; Static + dynamic is scripted-only unless asked.
+    agent_option = {"smart": "auto", "deep": True}.get(scan_mode, False) if agent is None \
+        else {"auto": "auto", "on": True, "off": False}[agent]
     smart = scan_mode == "smart"
     scan_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
@@ -224,6 +246,7 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
     say("static", "Running AgentGuard native rules (AG001-AG011)")
     native = scan_directory(root, nvidia_report=reports["nvidia"], cisco_report=reports["cisco"])
     findings.extend(native)
+    findings = _drop_duplicates(findings)
     status = _status(findings, tool_runs if include_external else [], root)
     gate_payload = None
     dynamic_payload = None
@@ -252,12 +275,15 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
             stages["dynamic"] = {"status": "skipped", "reason": skip_reason}
         elif force_dynamic or smart or decision.escalate:
             if smart:
+                why = decision.reason.rstrip(".") if decision.escalate else (
+                    "the static findings are suspicious but do not prove malice by themselves")
                 gate_payload = {"escalate": True, "smart": True, "forced": False,
-                                "reason": "Static analysis was not conclusive, so the skill also runs in the sandbox."}
+                                "reason": f"Static analysis was not conclusive ({why}), so the skill also runs in the sandbox "
+                                          "to look for runtime proof."}
             say("sandbox", "Starting Kubernetes sandbox verification")
             try:
                 dynamic_result = run_dynamic(root, progress=lambda message: say("sandbox", message),
-                                           agent=scan_mode == "deep")
+                                           agent=agent_option, model=agent_model)
                 findings.extend(dynamic_result.findings)
                 dynamic_payload = dynamic_result.to_dict()
                 if dynamic_result.status == "error":

@@ -15,7 +15,7 @@ _VERDICT_CLASS = {"malicious": "critical", "high_risk": "high", "suspicious": "m
                   "inconclusive": "info", "no_findings": "low", "low_risk": "low"}
 ENGINE_NAMES = {"agentguard": "Native rules", "cisco": "Cisco", "nvidia": "NVIDIA", "agentguard_sandbox": "Sandbox"}
 MODE_NAMES = {"quick": "Static only", "smart": "Smart scan", "sandbox": "Static + dynamic",
-              "deep": "Full: static + dynamic + AI agent"}
+              "deep": "Static + dynamic + AI agent"}
 _RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
 _MONITOR_LABELS = {"sink": "Controlled sink", "guard": "Python runtime guard", "strace": "strace syscall trace",
                    "tetragon": "Tetragon (eBPF)", "agent": "LLM agent"}
@@ -23,7 +23,8 @@ _COVERAGE_LABELS = {"commands_run": "Commands run", "entrypoint_found": "Entrypo
                     "no_entrypoint": "No runnable entrypoint", "trace_available": "strace available",
                     "guard_enabled": "Runtime guard enabled", "agent_requested": "AI agent requested",
                     "agent_actions": "AI agent actions", "agent_errors": "AI agent errors",
-                    "agent_error_message": "AI agent problem"}
+                    "agent_error_message": "AI agent problem", "agent_skipped": "AI agent skipped (reason)",
+                    "agent_model": "AI agent model"}
 
 
 def esc(value: object) -> str:
@@ -41,6 +42,7 @@ def _finding_card(item: dict[str, Any]) -> str:
     path = item.get("file_path") or "package"
     if item.get("line_number"):
         path = "%s:%s" % (path, item["line_number"])
+    hint = _evidence_hint(item)
     body = ""
     if item.get("description"):
         body += "<p>%s</p>" % esc(item["description"])
@@ -59,11 +61,87 @@ def _finding_card(item: dict[str, Any]) -> str:
         "<details class='finding %s'><summary><span class='sev'>%s</span><span class='rule'>%s</span>"
         "<span class='msg'>%s</span><span class='meta'>%s &middot; %s</span></summary>"
         "<div class='finding-body'>%s</div></details>"
-    ) % (esc(severity), esc(severity.upper()), esc(item.get("rule_id")), esc(item.get("message") or "Finding"),
+    ) % (esc(severity), esc(severity.upper()), esc(item.get("rule_id")),
+         esc(item.get("message") or "Finding") + ("<code class='hit'>%s</code>" % esc(hint) if hint else ""),
          esc(ENGINE_NAMES.get(str(item.get("tool")), item.get("tool"))), esc(path), body)
 
 
+def _agent_summary(event: dict[str, Any]) -> str | None:
+    """One readable line per AI-agent event (what it asked for, what happened)."""
+    kind = event.get("type")
+    if kind == "agent_start":
+        return "model=%s turns<=%s" % (event.get("model"), event.get("max_turns"))
+    if kind == "agent_requested":
+        return "model=%s endpoint=%s" % (event.get("model"), event.get("endpoint"))
+    if kind == "agent_skipped":
+        return "skipped: %s" % _truncate(event.get("reason"), 200)
+    if kind == "agent_nudge":
+        return "sent back to work: %s" % event.get("reason")
+    if kind == "agent_stop":
+        return "stopped: %s" % event.get("reason")
+    if kind == "agent_limit":
+        return "stopped at the %s-turn limit" % event.get("max_turns")
+    if kind == "agent_error":
+        text = "error: %s" % _truncate(event.get("error") or event.get("message"), 200)
+        if event.get("reply"):
+            text += "  model said: %s" % _truncate(event.get("reply"), 160)
+        return text
+    if kind == "agent_action":
+        args = event.get("arguments") or {}
+        target = args.get("script") or args.get("path") or ""
+        extra = " %s" % args["args"] if args.get("args") else ""
+        line = "turn %s: %s %s%s" % (event.get("turn"), event.get("tool"), target, extra)
+        if event.get("timed_out"):
+            line += "  -> timed out (still running after 30 s)"
+        elif event.get("exit_code") is not None:
+            line += "  -> exit %s" % event.get("exit_code")
+        if event.get("output"):
+            line += ": %s" % _truncate(str(event["output"]).strip().replace("\n", " | "), 160)
+        if event.get("rationale"):
+            line += "  (why: %s)" % _truncate(event["rationale"], 120)
+        return line
+    return None
+
+
+def _evidence_hint(item: dict[str, Any]) -> str:
+    """The matched text, when the engine reports one: tells apart two findings with the same title and line."""
+    evidence = item.get("evidence")
+    if isinstance(evidence, str):
+        try:
+            evidence = json.loads(evidence)
+        except ValueError:
+            return ""
+    if isinstance(evidence, dict):
+        for key in ("finding", "match", "matched"):
+            value = evidence.get(key)
+            if isinstance(value, str) and value.strip():
+                hint = " ".join(value.split())
+                shown = " ".join(str(item.get("message") or "").split())
+                # Skip it when the title already says it (an engine that repeats its message as the "match").
+                if hint in shown or shown in hint or hint[:40] in shown:
+                    return ""
+                return _truncate(hint, 70)
+    return ""
+
+
+def _tetragon_summary(event: dict[str, Any]) -> str:
+    command = ("%s %s" % (event.get("binary") or "?", event.get("arguments") or "")).strip()
+    line = "%s %s" % (event.get("kind") or "event", _truncate(command, 200))
+    if event.get("function"):
+        line += " (%s)" % event["function"]
+    if event.get("uid") is not None:
+        line += "  uid=%s" % event["uid"]
+    if event.get("parent"):
+        line += "  started by %s" % event["parent"]
+    return line
+
+
 def _event_summary(event: dict[str, Any]) -> str:
+    agent_line = _agent_summary(event)
+    if agent_line is not None:
+        return agent_line
+    if event.get("type") == "tetragon" and "binary" in event:
+        return _tetragon_summary(event)
     keys = ("host", "destination", "path", "url", "method", "bytes", "command", "cwd", "exit_code", "api", "args",
             "address", "port", "external", "source", "reason", "timed_out", "stdout", "stderr", "error")
     parts = []
@@ -94,13 +172,22 @@ def _evidence_panel(dynamic: dict[str, Any]) -> str:
     count_html = "".join(
         "<span class='tool'>%s: %s</span>" % (esc(CATEGORY_LABELS.get(name, name)), esc(count))
         for name, count in counts.items()) or "<span class='muted'>No runtime events were recorded.</span>"
+    # Events recorded after the AI agent started belong to its run (the scripted run is first).
+    agent_start = min((e["ts"] for e in events if e.get("type") == "agent_start" and isinstance(e.get("ts"), (int, float))), default=None)
+
+    def phase(item: dict[str, Any]) -> str:
+        ts = item.get("ts")
+        if agent_start is None or not isinstance(ts, (int, float)) or item.get("type") in ("agent_start", "agent_action"):
+            return ""
+        return " <span class='muted'>[AI agent run]</span>" if ts >= agent_start else " <span class='muted'>[scripted run]</span>"
+
     group_html = ""
     for category in CATEGORY_LABELS:
         items = groups.get(category)
         if not items:
             continue
         lines = "".join(
-            "<div class='evline'><strong>%s</strong> %s</div>" % (esc(item.get("type")), esc(_event_summary(item)))
+            "<div class='evline'><strong>%s</strong> %s%s</div>" % (esc(item.get("type")), esc(_event_summary(item)), phase(item))
             for item in items[:200])
         group_html += "<details%s><summary>%s (%d)</summary><div class='evlist'>%s</div></details>" % (
             " open" if category in {"sink", "honeypot"} else "", esc(CATEGORY_LABELS[category]), len(items), lines)
@@ -167,6 +254,7 @@ def render_report(result: dict[str, Any]) -> str:
     # ---- 1. summary: verdict + numbers
     if verdict:
         gaps = "".join("<li>%s</li>" % esc(gap) for gap in verdict.get("gaps", []))
+        gaps += "".join("<li>%s</li>" % esc(note) for note in verdict.get("notes", []))
         hero = (
             "<div class='hero verdict %s'><div class='label'>%s</div><h2>%s</h2>"
             "<p>%s</p><p class='muted'>%s</p>%s</div>"
@@ -224,10 +312,17 @@ def render_report(result: dict[str, Any]) -> str:
     if dynamic and dynamic.get("status") not in ("skipped", "error"):
         details += _section("Runtime evidence", str(dynamic.get("finding_count", 0)), _evidence_panel(dynamic))
     if gate:
-        details += _section("Decision gate", "escalate" if gate.get("escalate") else "stop",
-                            "<p><strong>%s</strong>%s</p><p class='muted'>%s</p>" % (
-                                "Escalate" if gate.get("escalate") else "Stop", " (forced by scan mode)" if gate.get("forced") else "",
-                                esc(gate.get("reason"))))
+        ran = dynamic and dynamic.get("status") not in ("skipped", "error")
+        if gate.get("forced") and not gate.get("escalate") and ran:
+            headline = "Sandbox ran anyway (this scan mode always runs it)"
+            why = str(gate.get("reason") or "").replace("; dynamic analysis skipped", "").rstrip(".")
+            reason = "Left to itself, the gate would have skipped the sandbox because: " + why + "."
+        else:
+            headline = ("Escalate" if gate.get("escalate") else "Stop") + (" (forced by scan mode)" if gate.get("forced") else "")
+            reason = str(gate.get("reason") or "")
+        details += _section("Decision gate", "forced" if gate.get("forced") and not gate.get("escalate") and ran
+                            else "escalate" if gate.get("escalate") or ran else "stop",
+                            "<p><strong>%s</strong></p><p class='muted'>%s</p>" % (esc(headline), esc(reason)))
     remediation = _remediation_list(findings)
     if remediation:
         details += _section("Remediation", "", "<ul class='cov'>%s</ul>" % remediation)

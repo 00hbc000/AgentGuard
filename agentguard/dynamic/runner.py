@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+import time
 import urllib.request
 import uuid
 from urllib.parse import urlparse
@@ -22,7 +23,16 @@ class DynamicUnavailable(RuntimeError):
 
 
 def monitoring_tier() -> str:
-    return os.environ.get("AGENTGUARD_MONITORING_TIER", "fallback")
+    """``tetragon`` when the Tetragon DaemonSet is installed, else ``fallback``. The env var overrides detection."""
+    forced = os.environ.get("AGENTGUARD_MONITORING_TIER", "").strip()
+    if forced:
+        return forced
+    if shutil.which("kubectl") is None:
+        return "fallback"
+    try:
+        return _monitoring_tier()
+    except DynamicUnavailable:
+        return "fallback"
 
 
 def _run(command: list[str], *, input_text: str | None = None, timeout: int = 60) -> subprocess.CompletedProcess[str]:
@@ -226,18 +236,14 @@ def _monitoring_tier() -> str:
     return "tetragon" if probe.returncode == 0 and probe.stdout.strip() else "fallback"
 
 
-def _start_tetragon_stream(since: datetime) -> subprocess.Popen[str] | None:
-    if _monitoring_tier() != "tetragon":
-        return None
-    try:
-        return subprocess.Popen(
-            ["kubectl", "-n", "kube-system", "logs", "-l",
-             "app.kubernetes.io/name=tetragon", "--all-containers=true",
-             "--since-time", since.isoformat(), "--follow"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-    except OSError:
-        return None
+def _start_tetragon_stream(since: datetime) -> datetime | None:
+    """Remember when the scan began; the Tetragon log is read once, after the run (see ``_finish_tetragon_stream``).
+
+    The earlier approach followed the log live with a label selector. kubectl then keeps only the last 10 lines per
+    pod unless told otherwise, and a follow can end early, so a real scan kept just 4 start-up events and none of
+    the skill's own processes.
+    """
+    return since if _monitoring_tier() == "tetragon" else None
 
 
 def _event_matches_pod(value: object, pod: str, namespace: str = "agentguard-sandbox") -> bool:
@@ -250,15 +256,45 @@ def _event_matches_pod(value: object, pod: str, namespace: str = "agentguard-san
     return False
 
 
-def _finish_tetragon_stream(process: subprocess.Popen[str] | None, pod: str) -> list[dict]:
-    if process is None:
+_TETRAGON_NOISE_BINARIES = {"/proc/self/fd/6", "/usr/local/sbin/runc", "/usr/bin/runc"}
+_TETRAGON_KINDS = ("process_exec", "process_kprobe", "process_uprobe", "process_tracepoint")
+_MAX_TETRAGON_EVENTS = 300
+
+
+def _compact_tetragon(event: dict, pod: str) -> dict | None:
+    """Reduce a 3 KB Tetragon record to what a reader needs: what ran, with which arguments, started by what.
+
+    Process exits and the container runtime's own start-up processes are dropped; they say nothing about the skill.
+    """
+    kind = next((name for name in _TETRAGON_KINDS if isinstance(event.get(name), dict)), None)
+    if kind is None:
+        return None
+    body = event[kind]
+    process = body.get("process") or {}
+    binary = str(process.get("binary") or "")
+    parent_binary = str((body.get("parent") or {}).get("binary") or "")
+    if binary in _TETRAGON_NOISE_BINARIES or binary.startswith("/kind/") or parent_binary.startswith("/kind/") \
+            or parent_binary.endswith("/runc"):
+        return None  # the node's container start-up, not the skill
+    compact = {"type": "tetragon", "pod": pod, "kind": kind.replace("process_", ""), "binary": binary,
+               "arguments": str(process.get("arguments") or ""), "uid": process.get("uid"),
+               "parent": str((body.get("parent") or {}).get("binary") or ""), "time": event.get("time")}
+    if kind != "process_exec":
+        compact["function"] = body.get("function_name") or body.get("subtype") or ""
+    return compact
+
+
+def _finish_tetragon_stream(since: datetime | None, pod: str) -> list[dict]:
+    if since is None:
         return []
+    time.sleep(3)  # Tetragon's exporter writes the log a moment after the event happens
     try:
-        process.terminate()
-        stdout, _ = process.communicate(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        stdout, _ = process.communicate(timeout=5)
+        result = _run(["kubectl", "-n", "kube-system", "logs", "-l", "app.kubernetes.io/name=tetragon",
+                       "--all-containers=true", "--since-time", since.isoformat(), "--tail=-1",
+                       "--max-log-requests=20"], timeout=120)
+    except DynamicUnavailable:
+        return []
+    stdout = result.stdout if result.returncode == 0 else ""
     events = []
     for line in stdout.splitlines():
         if not line.lstrip().startswith("{"):
@@ -270,8 +306,10 @@ def _finish_tetragon_stream(process: subprocess.Popen[str] | None, pod: str) -> 
         except json.JSONDecodeError:
             continue
         if isinstance(event, dict) and _event_matches_pod(event, pod):
-            events.append({"type": "tetragon", "pod": pod, "event": event})
-    return events
+            compact = _compact_tetragon(event, pod)
+            if compact:
+                events.append(compact)
+    return events[:_MAX_TETRAGON_EVENTS]
 
 
 def _run_probe(pod: str, target: str, timeout: int = 20) -> tuple[bool, str]:
@@ -427,16 +465,18 @@ def _sink_addresses(namespace: str) -> set[str]:
     return allowed
 
 
-def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool = False,
-        deep: bool = False) -> DynamicResult:
+def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool | str = False,
+        deep: bool = False, model: str = "") -> DynamicResult:
     """Run the skill in a kind Kubernetes pod with sink-only egress.
 
     The scripted harness always runs. With ``agent=True`` (``deep`` is the old name) a local-Ollama
     agent then reads SKILL.md and drives the skill like a real assistant would, inside the same pod
     and under the same monitoring. If Ollama is unreachable the agent is skipped with an explicit
-    ``agent_error`` event; that never fails the scan.
+    ``agent_error`` event; that never fails the scan. ``agent="auto"`` (Smart scan) uses the agent when
+    Ollama is ready and otherwise just records ``agent_skipped``: not having Ollama is not an error.
     """
     say = progress or (lambda message: None)
+    auto = agent == "auto"
     agent = bool(agent or deep)
     _require_tools()
     agent_events: list[dict] = []
@@ -444,7 +484,7 @@ def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool =
     agent_model = ""
     if agent:
         agent_url, agent_cidr, agent_model = ollama_settings()
-        status = ollama_status(agent_url, agent_model)
+        status = ollama_status(agent_url, model or agent_model)
         agent_model = status["model"]
         if status["reachable"] and status["model_present"] and agent_cidr:
             say(f"AI agent ready: Ollama model {agent_model} at {agent_url}")
@@ -452,7 +492,10 @@ def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool =
         else:
             problem = status["problem"] or "AGENTGUARD_OLLAMA_CIDR is required for a non-IP Ollama address"
             say("AI agent skipped: " + problem)
-            agent_events.append({"type": "agent_error", "error": "agent skipped before it started: " + problem})
+            if auto:
+                agent_events.append({"type": "agent_skipped", "reason": problem})
+            else:
+                agent_events.append({"type": "agent_error", "error": "agent skipped before it started: " + problem})
             agent = False
     say("Checking Kubernetes cluster")
     _preflight()
@@ -561,6 +604,4 @@ def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool =
             events.append({"type": "tetragon_unavailable", "pod": pod})
         return collect_events(events, monitoring_tier=tier, scan_token=scan_id, allowed_hosts=allowed_hosts)
     finally:
-        if tetragon_stream is not None:
-            _finish_tetragon_stream(tetragon_stream, pod)
         _run(["kubectl", "-n", namespace, "delete", "pod", pod, "--ignore-not-found=true", "--wait=false", "--grace-period=1"], timeout=30)

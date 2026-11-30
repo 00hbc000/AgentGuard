@@ -96,7 +96,7 @@ come back with few or no runtime findings; if they do, that is the documented "n
 - Cluster DNS is allowed, so DNS-based exfiltration is possible; the sink would not see it.
 - Skills that behave differently when they detect a sandbox, wait out the time limit, or need real credentials/APIs to
   reach their payload can pass. Absence of findings is not a safety guarantee.
-- Prose-only attacks (prompt injection) are mostly static-stage findings. The optional **AI agent** (button *Full + AI agent*, a local Ollama model) reads
+- Prose-only attacks (prompt injection) are mostly static-stage findings. The optional **AI agent** (inside Smart scan and Static + dynamic; a local Ollama model chosen in the dashboard) reads
   SKILL.md and uses the skill like an assistant would, which reaches code paths the scripted harness does not (for example a subcommand named only in prose). It runs as a
   separate time-bounded phase *after* the scripted harness, never replaces it, and its failure does not fail the scan. How well it works depends on the model. <a id="ai-agent"></a>
 - Tetragon (eBPF) evidence is used when the DaemonSet is present and events correlate to the pod; otherwise tier `fallback`.
