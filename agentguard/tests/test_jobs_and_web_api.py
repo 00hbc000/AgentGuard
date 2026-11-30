@@ -195,3 +195,49 @@ def test_health_and_samples_endpoints(api):
     listing = json.loads(api("GET", "/api/samples")[1])
     assert {item["expected"] for item in listing} == {"malicious", "benign"}
     assert all("path" not in item for item in listing)
+
+
+# ---------------------------------------------------------------- AI agent selection
+def test_job_passes_the_chosen_agent_and_model_to_the_scan_process(tmp_path):
+    record = tmp_path / "argv.txt"
+    stub = tmp_path / "stub.sh"
+    stub.write_text("#!/bin/sh\necho \"$@\" > %s\n" % record)
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    store = JobStore(tmp_path / "data", python=str(stub))
+    finished(store, store.submit("https://github.com/o/r", "smart", agent="auto", agent_model="qwen2.5:3b"))
+    argv = record.read_text()
+    assert "--mode smart" in argv and "--agent auto" in argv and "--agent-model qwen2.5:3b" in argv
+    finished(store, store.submit("https://github.com/o/r", "smart", agent="off"))
+    assert "--agent off" in record.read_text() and "--agent-model" not in record.read_text()
+    assert store.list_jobs()[0]["agent"] in {"auto", "off"}
+
+
+@pytest.mark.parametrize("agent,model", [("maybe", ""), ("auto", "--help"), ("auto", "a b"), ("auto", "x;rm -rf /")])
+def test_bad_agent_options_are_rejected(store, agent, model):
+    with pytest.raises(ValueError):
+        store.submit("https://github.com/o/r", "smart", agent=agent, agent_model=model)
+
+
+def test_agent_endpoint_lists_installed_models_and_the_default(api, monkeypatch):
+    class Tags(__import__("http.server").server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = json.dumps({"models": [{"name": "llama3.1:8b"}, {"name": "qwen2.5:3b"}]}).encode()
+            self.send_response(200); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    ollama = __import__("http.server").server.HTTPServer(("127.0.0.1", 0), Tags)
+    threading.Thread(target=ollama.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:%d" % ollama.server_address[1])
+        info = json.loads(api("GET", "/api/agent")[1])
+        assert info["ready"] is True and info["model"] == "qwen2.5:3b"   # first installed of the preferred list
+        assert info["models"] == ["llama3.1:8b", "qwen2.5:3b"] and info["problem"] == ""
+        monkeypatch.setenv("AGENTGUARD_OLLAMA_MODEL", "mistral")
+        assert json.loads(api("GET", "/api/agent")[1])["ready"] is False   # configured model is not installed
+    finally:
+        ollama.shutdown()
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
+    gone = json.loads(api("GET", "/api/agent")[1])
+    assert gone["ready"] is False and "not reachable" in gone["problem"]

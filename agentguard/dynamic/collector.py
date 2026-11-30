@@ -39,6 +39,7 @@ _CATEGORIES = {
     "agent_action": "agent",
     "agent_start": "agent",
     "agent_requested": "agent",
+    "agent_skipped": "agent",
     "agent_limit": "agent",
     "agent_error": "error",
     "execution_error": "error",
@@ -324,6 +325,8 @@ def coverage_from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         "agent_errors": len(agent_errors),
         "agent_requested": any(e.get("type") in {"agent_requested", "agent_start"} for e in events) or bool(agent_errors),
         "agent_actions": len(agent_actions),
+        "agent_model": next((str(e.get("model", "")) for e in events if e.get("type") in {"agent_start", "agent_requested"}), ""),
+        "agent_skipped": next((str(e.get("reason", ""))[:300] for e in events if e.get("type") == "agent_skipped"), ""),
         "agent_error_message": str((agent_errors[0].get("error") or agent_errors[0].get("message") or ""))[:300] if agent_errors else "",
     }
 

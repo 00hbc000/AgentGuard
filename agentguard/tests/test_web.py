@@ -50,11 +50,13 @@ def test_smart_scan_that_skipped_the_sandbox_explains_why():
     assert "Runtime evidence" not in page
 
 
-def test_scan_page_has_four_clear_actions_and_a_url_box():
-    assert _PAGE.count("<button class='act ") == 4
-    for mode in ("smart", "quick", "sandbox", "deep"):
+def test_scan_page_has_three_actions_an_agent_selector_and_a_url_box():
+    assert _PAGE.count("<button class='act ") == 3
+    assert "id='agent-model'" in _PAGE and "/api/agent" in _PAGE and "agent-recheck" in _PAGE
+    assert "Full + AI agent" not in _PAGE
+    for mode in ("smart", "quick", "sandbox"):
         assert "data-mode='%s'" % mode in _PAGE
-    for label in ("Smart scan", "Static only", "Static + dynamic", "Full + AI agent"):
+    for label in ("Smart scan", "Static only", "Static + dynamic"):
         assert label in _PAGE
     assert "id='source'" in _PAGE and "id='sample'" in _PAGE
     assert "scan_mode:modeOf(btn)" in _PAGE
@@ -62,5 +64,5 @@ def test_scan_page_has_four_clear_actions_and_a_url_box():
 
 
 def test_batch_and_history_pages_use_the_same_vocabulary():
-    assert _BATCH_PAGE.count("<button class='act ") == 4
+    assert _BATCH_PAGE.count("<button class='act ") == 3 and "id='agent-model'" in _BATCH_PAGE
     assert "modeName(" in _HISTORY_PAGE and "<th>Scan</th>" in _HISTORY_PAGE

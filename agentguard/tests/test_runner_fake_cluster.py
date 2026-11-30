@@ -286,3 +286,22 @@ def test_agent_check_cli_reports_not_ready_without_ollama(monkeypatch, capsys):
     monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
     assert cli.main(["agent-check"]) == 3
     assert "NOT READY" in capsys.readouterr().out
+
+
+def test_auto_agent_without_ollama_is_skipped_quietly_not_an_error(fake_cluster, monkeypatch):
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")  # nothing listens
+    result = runner.run(SAMPLES / "runtime-exfil-evasive", agent="auto")  # what Smart scan asks for
+    assert result.status == "complete", result.error
+    assert {f.rule_id: f.severity for f in result.findings}["DYN_HONEYPOT_EXFIL"] == "CRITICAL"
+    assert result.coverage["agent_errors"] == 0 and result.coverage["agent_requested"] is False
+    assert "not reachable" in result.coverage["agent_skipped"] and result.coverage["mode"] == "scripted"
+
+
+def test_explicit_model_overrides_the_default(fake_cluster, monkeypatch):
+    monkeypatch.setattr(runner, "ollama_settings", lambda: ("http://172.19.0.1:11434", "172.19.0.1/32", ""))
+    asked = []
+    monkeypatch.setattr(runner, "ollama_status", lambda url, model="", timeout=3: asked.append(model) or {
+        "reachable": True, "model_present": True, "models": [model], "url": url, "model": model or "qwen2.5:7b", "problem": ""})
+    result = runner.run(SAMPLES / "benign-csv-stats", agent="auto", model="llama3.1:8b")
+    assert asked == ["llama3.1:8b"] and 'value: "llama3.1:8b"' in (fake_cluster / "pod.yaml").read_text()
+    assert result.coverage["agent_requested"] is True

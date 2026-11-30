@@ -101,8 +101,9 @@ def _spy_sandbox(monkeypatch):
 
     calls = []
 
-    def fake_run(root, progress=None, agent=False, deep=False):
+    def fake_run(root, progress=None, agent=False, deep=False, model=""):
         calls.append(root)
+        fake_run.last = {"agent": agent, "model": model}
         return collect_events([], monitoring_tier="fallback")
 
     monkeypatch.setattr(orchestrator, "run_dynamic", fake_run)
@@ -154,3 +155,26 @@ def test_static_only_and_full_modes_are_unchanged(tmp_path, monkeypatch):
     assert calls == [] and quick.dynamic is None
     forced = scan(str(_smart_skill(tmp_path)), include_external=False, scan_mode="sandbox")
     assert len(calls) == 1 and forced.gate["forced"] is True  # sandbox mode runs even when static is conclusive
+
+
+def test_agent_option_follows_the_mode_and_can_be_overridden(tmp_path, monkeypatch):
+    from agentguard import orchestrator
+
+    seen = []
+    from agentguard.dynamic.collector import collect_events
+
+    def fake_run(root, progress=None, agent=False, deep=False, model=""):
+        seen.append((agent, model))
+        return collect_events([], monitoring_tier="fallback")
+
+    monkeypatch.setattr(orchestrator, "run_dynamic", fake_run)
+    skill = str(_smart_skill(tmp_path))
+    scan(skill, include_external=False, scan_mode="smart")                                  # Smart: agent when ready
+    scan(skill, include_external=False, scan_mode="sandbox")                                # scripted only
+    scan(skill, include_external=False, scan_mode="deep")                                   # agent required
+    scan(skill, include_external=False, scan_mode="sandbox", agent="auto", agent_model="qwen2.5:3b")
+    scan(skill, include_external=False, scan_mode="smart", agent="off")
+    assert seen == [("auto", ""), (False, ""), (True, ""), ("auto", "qwen2.5:3b"), (False, "")]
+    import pytest
+    with pytest.raises(ValueError):
+        scan(skill, include_external=False, scan_mode="smart", agent="maybe")

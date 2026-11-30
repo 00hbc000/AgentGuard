@@ -38,6 +38,20 @@ def clean_source(source: str) -> str:
     return source.strip().replace("\u200b", "").replace("\ufeff", "")
 
 
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
+
+
+def validate_agent(agent: str, agent_model: str) -> tuple[str, str]:
+    """``agent`` is auto|on|off; ``agent_model`` an Ollama model name or empty (never a flag or shell text)."""
+    agent = (agent or "auto").strip().lower()
+    if agent not in {"auto", "on", "off"}:
+        raise ValueError("agent must be auto, on or off")
+    agent_model = (agent_model or "").strip()
+    if agent_model and not _MODEL_NAME.match(agent_model):
+        raise ValueError("agent_model is not a valid Ollama model name")
+    return agent, agent_model
+
+
 def validate_public_git_url(source: str) -> str:
     cleaned = clean_source(source)
     parsed = urlparse(cleaned)
@@ -128,10 +142,12 @@ class JobStore:
 
     # ------------------------------------------------------------------ jobs
     def submit(self, source: str, scan_mode: str, *, sample_id: str | None = None,
-               label: str | None = None, batch_id: str | None = None) -> str:
+               label: str | None = None, batch_id: str | None = None,
+               agent: str = "auto", agent_model: str = "") -> str:
         """Queue a scan. ``source`` must already be validated (public URL or a library sample path)."""
         if scan_mode not in MODES:
             raise ValueError("scan_mode must be one of: " + ", ".join(MODES))
+        agent, agent_model = validate_agent(agent, agent_model)
         job_id = uuid.uuid4().hex
         directory = self._job_dir(job_id)
         (directory / "out").mkdir(parents=True)
@@ -141,13 +157,13 @@ class JobStore:
             "source": (sample or {}).get("url") or (sample or {}).get("path") or source,
             "label": label or (sample or {}).get("label") or source.rstrip("/").rsplit("/", 1)[-1],
             "sample_id": sample_id, "expected": (sample or {}).get("expected"),
-            "scan_mode": scan_mode, "batch_id": batch_id,
+            "scan_mode": scan_mode, "batch_id": batch_id, "agent": agent, "agent_model": agent_model,
             "status": "queued", "created_at": _now(), "started_at": None, "finished_at": None,
             "error": None, "exit_code": None, "report": None,
             "verdict": None, "severity": None, "finding_count": None, "scan_status": None, "outcome": None,
         }
         _write_json(directory / "meta.json", meta)
-        threading.Thread(target=self._run, args=(job_id, source, scan_mode), daemon=True,
+        threading.Thread(target=self._run, args=(job_id, source, scan_mode, agent, agent_model), daemon=True,
                          name="scan-" + job_id[:8]).start()
         return job_id
 
@@ -157,7 +173,7 @@ class JobStore:
                 return False
         return True
 
-    def _run(self, job_id: str, source: str, scan_mode: str) -> None:
+    def _run(self, job_id: str, source: str, scan_mode: str, agent: str = "off", agent_model: str = "") -> None:
         directory = self._job_dir(job_id)
         held: list[Any] = []
         try:
@@ -172,7 +188,9 @@ class JobStore:
             self._update(job_id, status="running", started_at=_now())
             command = [self.python, "-m", "agentguard.cli", "scan", source, "--output", str(directory / "out"),
                        "--mode", scan_mode, "--progress-file", str(directory / "progress.jsonl"),
-                       "--fail-on-severity", "CRITICAL"]
+                       "--fail-on-severity", "CRITICAL", "--agent", agent]
+            if agent_model:
+                command += ["--agent-model", agent_model]
             env = {**os.environ, "PYTHONPATH": str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""),
                    "PYTHONUNBUFFERED": "1"}
             with (directory / "stdout.log").open("wb") as out, (directory / "stderr.log").open("wb") as err:
@@ -288,9 +306,11 @@ class JobStore:
         shutil.rmtree(self._job_dir(job_id), ignore_errors=True)
 
     # ------------------------------------------------------------------ batches
-    def submit_batch(self, inputs: list[str], scan_mode: str, *, expand: bool = True) -> str:
+    def submit_batch(self, inputs: list[str], scan_mode: str, *, expand: bool = True,
+                     agent: str = "auto", agent_model: str = "") -> str:
         if scan_mode not in MODES:
             raise ValueError("scan_mode must be one of: " + ", ".join(MODES))
+        agent, agent_model = validate_agent(agent, agent_model)
         entries = []
         for raw in inputs:
             value = clean_source(raw)
@@ -306,7 +326,7 @@ class JobStore:
         if not entries:
             raise ValueError("Provide at least one URL or sample")
         batch_id = uuid.uuid4().hex
-        batch = {"id": batch_id, "created_at": _now(), "scan_mode": scan_mode, "inputs": entries,
+        batch = {"id": batch_id, "created_at": _now(), "scan_mode": scan_mode, "agent": agent, "agent_model": agent_model, "inputs": entries,
                  "expand": expand, "status": "expanding", "job_ids": [], "errors": [], "error": None}
         _write_json(self.batches_dir / (batch_id + ".json"), batch)
         threading.Thread(target=self._run_batch, args=(batch_id,), daemon=True, name="batch-" + batch_id[:8]).start()
@@ -346,7 +366,9 @@ class JobStore:
         for source, sample_id, label in targets:
             try:
                 batch["job_ids"].append(self.submit(source, batch["scan_mode"], sample_id=sample_id,
-                                                    label=label, batch_id=batch_id))
+                                                    label=label, batch_id=batch_id,
+                                                    agent=batch.get("agent", "auto"),
+                                                    agent_model=batch.get("agent_model", "")))
             except ValueError as exc:
                 batch["errors"].append(str(exc))
         batch["status"] = "running"

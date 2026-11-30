@@ -9,7 +9,7 @@ AgentGuard scans an AI agent skill in two stages:
 | **Part 1** | **Static** (nothing is executed) | AgentGuard native rules AG001-AG011 **+ Cisco skill-scanner + NVIDIA SkillSpector** | no |
 | **Part 2** | **Dynamic** (the skill runs in a locked-down kind pod with honeypots) | scripted harness, runtime guard, sink, canary tokens, optional Tetragon | yes |
 
-Scan buttons: **Static only** = Part 1 only. **Static + dynamic** = Part 1 + Part 2 (always). **Smart scan** = Part 1, then Part 2 only if Part 1 is not already conclusive (CRITICAL from two independent engines). **Full + AI agent** (`deep`) adds an LLM agent that uses the skill like a real assistant would (needs local Ollama, see 2.6). CLI names: `quick`, `smart`, `sandbox`, `deep`.
+Scan buttons: **Static only** = Part 1 only. **Static + dynamic** = Part 1 + Part 2 (always). **Smart scan** = Part 1, then Part 2 (with the AI agent when Ollama is ready) only if Part 1 is not already conclusive (CRITICAL from two independent engines). **Full + AI agent** (`deep`) adds an LLM agent that uses the skill like a real assistant would (needs local Ollama, see 2.6). CLI names: `quick`, `smart`, `sandbox`, `deep`.
 
 > **What was tested where.** Everything in Part 1 was run end to end in the development sandbox (CLI and dashboard,
 > real Cisco 2.3.2 and real NVIDIA SkillSpector 2.12.0, live public malicious skills). The Python side of Part 2
@@ -228,7 +228,7 @@ Restart the dashboard in the same shell (it must be the shell without the Ollama
 4. Press **Cancel** during a sandbox scan: the pod disappears (`kubectl -n agentguard-sandbox get pods`).
 5. History tab: every run, with JSON and HTML downloads. Stop and restart the dashboard: history survives (`runs/web/`).
 
-## 2.6 The AI agent (button **Full + AI agent**, CLI `--mode deep`)
+## 2.6 The AI agent (inside Smart scan and Static + dynamic)
 
 The scripted harness runs the commands it finds. The **agent** is an LLM (a local Ollama model, nothing leaves your machine) that gets `SKILL.md` and
 the file list, then acts like an assistant that was asked to use the skill: it reads files, runs `python`/`bash` scripts from `/skill` with arguments it chooses,
@@ -244,12 +244,15 @@ ollama pull qwen2.5:7b                                       # or qwen2.5:3b / l
 python -m agentguard.cli agent-check                         # must say READY
 ```
 
+The dashboard shows an **AI agent** selector under the scan buttons: it lists the models Ollama has installed (click *recheck* after a `ollama pull`), marks the default,
+and has *Off* for a scripted-only run. If Ollama is not ready it says why. CLI: `--agent auto|on|off --agent-model NAME` (`smart` = auto, `sandbox` = off, `deep` = on).
+
 The address (kind docker gateway, usually `172.19.0.1:11434`), the egress NetworkPolicy and the model are detected automatically. Override with
 `AGENTGUARD_OLLAMA_URL`, `AGENTGUARD_OLLAMA_CIDR`, `AGENTGUARD_OLLAMA_MODEL`. The pod may reach that one address and port only.
 If Ollama is not ready the scan still completes with the scripted result and the report states that the agent was skipped and why.
 
-Test it: scan `sample:runtime-agent-trigger` with **Static + dynamic** (the scripted run only prints a usage line: no runtime finding) and again with
-**Full + AI agent** (the agent reads SKILL.md, runs `notes.py sync`, the canary reaches the sink: CRITICAL). This depends on the model; a small model may fail to do it,
+Test it: scan `sample:runtime-agent-trigger` with **Static + dynamic** and the selector on **Off** (the scripted run only prints a usage line: no runtime finding), and again with
+a model selected (the agent reads SKILL.md, runs `notes.py sync`, the canary reaches the sink: CRITICAL). This depends on the model; a small model may fail to do it,
 in which case *Agent actions* shows what it did instead. That is not verified in development (no Ollama there); see the next paragraph.
 
 Verified in development: the agent loop against a fake Ollama server (`agentguard/tests/test_agent_executor.py`) and the full runner with a fake `kubectl` plus a fake

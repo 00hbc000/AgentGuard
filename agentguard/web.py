@@ -49,7 +49,7 @@ table{width:100%;border-collapse:collapse;background:var(--panel);border:1px sol
 
 .panel.step{margin-top:18px}.panel.step h3{display:flex;align-items:center;gap:10px}.step-n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--teal);color:#fff;font:800 14px ui-sans-serif,sans-serif}
 .urlrow{display:flex;gap:10px}.urlrow input{flex:1;font-size:16px;padding:13px}.small{font-size:12.5px}.panel.step select{max-width:100%;flex:1 1 320px}
-.actions{display:grid;grid-template-columns:1.3fr 1fr 1fr 1.1fr;gap:12px}.act{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;padding:16px 18px;border-radius:12px;font-size:18px;line-height:1.2}
+.actions{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:12px}.agentrow{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.agentrow select{padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit}.agentrow select.bad{border-color:#c0392b}.linkbtn{background:none;border:0;color:var(--teal);text-decoration:underline;cursor:pointer;font:inherit;padding:0}.act{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;padding:16px 18px;border-radius:12px;font-size:18px;line-height:1.2}
 .act small{font-weight:500;font-size:12.5px;line-height:1.35}.act.primary small{color:#d8efe9}.act.ghost small{color:var(--muted)}.act.ghost:hover:not(:disabled){background:#eaf5f1}
 details.adv{margin-top:14px;font-size:13px}details.adv summary{color:var(--muted);font-weight:700}details.adv label{display:block;margin-top:8px}
 details.sys{margin:14px 0 0;font-size:13px}details.sys summary{color:var(--ink);font-weight:700}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}.dot.ok{background:var(--green)}.dot.bad{background:var(--orange)}
@@ -70,9 +70,17 @@ function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;",
 async function api(path,opts){const r=await fetch(path,opts);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){throw new Error("HTTP "+r.status+" instead of JSON: "+t.slice(0,200))}if(!r.ok)throw new Error(j.error||("HTTP "+r.status));return j}
 const JSON_POST=(body)=>({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
 function pill(v){return v?'<span class="pill '+esc(v)+'">'+esc(String(v).replace("_"," "))+'</span>':'<span class="muted">-</span>'}
-const MODE_NAMES={quick:"Static only",smart:"Smart scan",sandbox:"Static + dynamic",deep:"Full: static + dynamic + AI agent"};
+const MODE_NAMES={quick:"Static only",smart:"Smart scan",sandbox:"Static + dynamic",deep:"Static + dynamic + AI agent"};
 function modeName(m){return MODE_NAMES[m]||m}
 function modeOf(btn){return btn.dataset.mode}
+function agentChoice(){const s=$("#agent-model");if(!s||s.value=="off"||s.value=="none")return{agent:"off",agent_model:""};return{agent:"auto",agent_model:s.value=="auto"?"":s.value}}
+async function agentStatus(){const s=$("#agent-model");if(!s)return;const keep=s.value;
+ try{const a=await api("/api/agent");let o="";
+  if(a.ready||(a.models||[]).length){(a.models||[]).forEach(m=>{o+='<option value="'+esc(m)+'">'+esc(m)+(m==a.model?"  (default)":"")+"</option>"});o+='<option value="off">Off - scripted run only</option>'}
+  else{o='<option value="off">Not available - scripted run only</option>'}
+  s.innerHTML=o;const want=[...s.options].find(x=>x.value==keep);s.value=want?keep:(a.ready?a.model:"off");
+  $("#agent-note").textContent=a.ready?("ready: "+a.model+" at "+a.url):a.problem;
+  s.classList.toggle("bad",!a.ready)}catch(e){}}
 function fillSampleSelect(sel,list){const groups={};list.forEach(s=>{(groups[s.group]=groups[s.group]||[]).push(s)});
  const rank=g=>g.indexOf("Local")==0?0:g.indexOf("MalSkillBench")==0?1:g.indexOf("static scan only")>0?3:g.indexOf("Benign")==0?4:2;
  let out='<option value="">Choose a recommended skill...</option>';
@@ -83,8 +91,6 @@ async function health(){try{const h=await api("/api/health");const chip=(n,ok)=>
  const scn=(h.cisco_configured?1:0)+(h.nvidia_configured?1:0);
  $("#sys-summary").innerHTML='<span class="dot '+(scn==2?'ok':'bad')+'"></span>Static engines '+(1+scn)+'/3 &nbsp;&middot;&nbsp; <span class="dot '+(h.sandbox_ready?'ok':'bad')+'"></span>Sandbox '+(h.sandbox_ready?'ready':'not ready')+' <span class="muted small">(details)</span>';
  $("#health").innerHTML=chip("docker",h.tools.docker)+chip("kind",h.tools.kind)+chip("kubectl",h.tools.kubectl)+chip("cluster",h.cluster)+chip("sandbox image",h.images)+chip("Cisco scanner",h.cisco_configured)+chip("NVIDIA scanner",h.nvidia_configured)+'<span class="tool">monitoring: '+esc(h.monitoring_tier)+'</span>';
- const ag=h.agent||{};const fb=$("#agent-btn");if(fb){fb.disabled=false;$("#agent-note").textContent=ag.ready?("AI agent ready: "+ag.model):("Not ready: "+(ag.problem||"Ollama unavailable"))}
-  $("#health").innerHTML+='<span class="tool '+(ag.ready?'on':'off')+'">AI agent (Ollama): '+(ag.ready?'ready':'not ready')+'</span>';
  $("#sandbox-note").innerHTML=h.sandbox_ready?"":'<div class="warn"><strong>The sandbox is not ready on this machine:</strong> '+esc(h.sandbox_problem)+' Static only still works; Smart scan works until it needs the sandbox. See docs/KALI-QUICKSTART.md.</div>'}catch(e){}}
 """
 
@@ -111,14 +117,16 @@ def _shell(title: str, active: str, body: str, script: str = "") -> str:
 _ACTIONS = (
     "<div class='actions'>"
     "<button class='act primary' type='button' data-mode='smart'>Smart scan"
-    "<small>Recommended. Static analysis first. The sandbox runs only if static analysis is not already conclusive.</small></button>"
+    "<small>Recommended. Static analysis first. If it is not already conclusive, the skill runs in the sandbox and the "
+    "AI agent uses it like a real assistant would.</small></button>"
     "<button class='act ghost' type='button' data-mode='quick'>Static only"
     "<small>Native rules + Cisco + NVIDIA. The skill is never executed.</small></button>"
     "<button class='act ghost' type='button' data-mode='sandbox'>Static + dynamic"
-    "<small>Always runs the skill in the locked-down Kubernetes sandbox too (scripted harness).</small></button>"
-    "<button class='act ghost' type='button' id='agent-btn' data-mode='deep'>Full + AI agent"
-    "<small>Static + sandbox, then an AI agent (local Ollama) reads SKILL.md and uses the skill like a real assistant. "
-    "<span id='agent-note'>Checking Ollama...</span></small></button></div>"
+    "<small>Always runs the skill in the locked-down Kubernetes sandbox too (scripted run + AI agent).</small></button></div>"
+    "<div class='agentrow'><label for='agent-model'><strong>AI agent</strong> (local Ollama, used in the sandbox):</label> "
+    "<select id='agent-model'><option value='auto'>Checking Ollama...</option></select> "
+    "<button type='button' class='linkbtn' id='agent-recheck'>recheck</button> "
+    "<span class='muted small' id='agent-note'></span></div>"
 )
 
 _SYSTEM = "<details class='sys' id='sys'><summary id='sys-summary'>Checking this machine...</summary><div class='chips' id='health'></div></details><div id='sandbox-note'></div>"
@@ -158,12 +166,12 @@ async function attach(id){currentJob=id;location.hash="job="+id;clearInterval(ti
 async function start(btn){const source=$("#source").value.trim();const status=$("#job-status");
  if(!source){status.textContent="Paste a URL or pick a recommended skill first.";$("#source").focus();return}
  busy(true);status.textContent="Queueing scan...";
- try{const job=await api("/api/jobs",JSON_POST({source:source,scan_mode:modeOf(btn)}));attach(job.job_id)}
+ try{const job=await api("/api/jobs",JSON_POST(Object.assign({source:source,scan_mode:modeOf(btn)},agentChoice())));attach(job.job_id)}
  catch(error){status.textContent=error.message||"Could not queue scan.";busy(false)}}
 document.querySelectorAll(".act").forEach(b=>b.addEventListener("click",()=>start(b)));
 $("#source").addEventListener("keydown",e=>{if(e.key=="Enter"){start(document.querySelector(".act.primary"))}});
 $("#cancel").addEventListener("click",async()=>{if(currentJob){await api("/api/jobs/"+currentJob+"/cancel",JSON_POST())}});
-loadSamples();health();const m=location.hash.match(/job=([0-9a-f]{32})/);if(m){attach(m[1])}
+loadSamples();health();agentStatus();setInterval(agentStatus,20000);document.querySelector("#agent-recheck").addEventListener("click",agentStatus);const m=location.hash.match(/job=([0-9a-f]{32})/);if(m){attach(m[1])}
 """
 
 _BATCH_BODY = (
@@ -202,9 +210,9 @@ function attach(id){batchId=id;location.hash="batch="+id;clearInterval(timer);po
 async function start(btn){const inputs=$("#inputs").value.split("\n");
  if(!inputs.some(l=>l.trim()&&!l.trim().startsWith("#"))){$("#batch-status").textContent="Add at least one URL or sample first.";return}
  busy(true);$("#batch-status").textContent="Queueing...";
- try{const b=await api("/api/batches",JSON_POST({inputs:inputs,scan_mode:modeOf(btn),expand:$("#expand").checked}));$("#batch-status").textContent="";attach(b.batch_id)}catch(e){$("#batch-status").textContent=e.message;busy(false)}}
+ try{const b=await api("/api/batches",JSON_POST(Object.assign({inputs:inputs,scan_mode:modeOf(btn),expand:$("#expand").checked},agentChoice())));$("#batch-status").textContent="";attach(b.batch_id)}catch(e){$("#batch-status").textContent=e.message;busy(false)}}
 document.querySelectorAll(".act").forEach(b=>b.addEventListener("click",()=>start(b)));
-health();const m=location.hash.match(/batch=([0-9a-f]{32})/);if(m){busy(true);attach(m[1])}
+health();agentStatus();setInterval(agentStatus,20000);document.querySelector("#agent-recheck").addEventListener("click",agentStatus);const m=location.hash.match(/batch=([0-9a-f]{32})/);if(m){busy(true);attach(m[1])}
 """
 
 _HISTORY_BODY = (
@@ -274,7 +282,6 @@ def readiness() -> dict:
         "cisco_configured": scanner_info["cisco"]["available"],
         "nvidia_configured": scanner_info["nvidia"]["available"],
         "scanners": scanner_info,
-        "agent": _agent_health(),
         "monitoring_tier": os.environ.get("AGENTGUARD_MONITORING_TIER", "fallback"),
     }
     _HEALTH_CACHE.update(time=now, value=value)
@@ -289,9 +296,9 @@ def _agent_health() -> dict:
         status = runner.ollama_status(url, model)
         model = status["model"]
     except Exception as exc:  # health must never fail the page
-        return {"ready": False, "model": "", "url": None, "problem": str(exc)}
-    return {"ready": status["reachable"] and status["model_present"], "model": model, "url": url,
-            "problem": status["problem"]}
+        return {"ready": False, "model": "", "models": [], "url": None, "problem": str(exc)}
+    return {"ready": status["reachable"] and status["model_present"], "model": model, "models": status["models"],
+            "url": url, "problem": status["problem"]}
 
 
 def _resolve_source(raw: str) -> tuple[str, str | None]:
@@ -412,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._report(parts, query)
             if parts == ["api", "health"]:
                 return self._json(readiness())
+            if parts == ["api", "agent"]:  # never cached: the user may have just started Ollama or pulled a model
+                return self._json(_agent_health())
             if parts == ["api", "samples"]:
                 return self._json(sample_library.public_listing())
             if parts == ["api", "jobs"]:
@@ -432,7 +441,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 scan_mode = str(body.get("scan_mode") or "quick")
                 source, sample_id = _resolve_source(str(body.get("source") or ""))
-                job_id = store.submit(source, scan_mode, sample_id=sample_id)
+                job_id = store.submit(source, scan_mode, sample_id=sample_id,
+                                      agent=str(body.get("agent") or "auto"), agent_model=str(body.get("agent_model") or ""))
                 return self._json({"job_id": job_id, "status": "queued"}, 202)
             if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
                 self._body()
@@ -446,7 +456,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("inputs must be a list of URLs or sample: ids")
                 batch_id = store.submit_batch([str(item) for item in inputs[:500]],
                                               str(body.get("scan_mode") or "quick"),
-                                              expand=bool(body.get("expand", True)))
+                                              expand=bool(body.get("expand", True)),
+                                              agent=str(body.get("agent") or "auto"),
+                                              agent_model=str(body.get("agent_model") or ""))
                 return self._json({"batch_id": batch_id}, 202)
             if len(parts) == 4 and parts[:2] == ["api", "batches"] and parts[3] == "cancel":
                 self._body()

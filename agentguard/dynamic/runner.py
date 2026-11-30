@@ -427,16 +427,18 @@ def _sink_addresses(namespace: str) -> set[str]:
     return allowed
 
 
-def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool = False,
-        deep: bool = False) -> DynamicResult:
+def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool | str = False,
+        deep: bool = False, model: str = "") -> DynamicResult:
     """Run the skill in a kind Kubernetes pod with sink-only egress.
 
     The scripted harness always runs. With ``agent=True`` (``deep`` is the old name) a local-Ollama
     agent then reads SKILL.md and drives the skill like a real assistant would, inside the same pod
     and under the same monitoring. If Ollama is unreachable the agent is skipped with an explicit
-    ``agent_error`` event; that never fails the scan.
+    ``agent_error`` event; that never fails the scan. ``agent="auto"`` (Smart scan) uses the agent when
+    Ollama is ready and otherwise just records ``agent_skipped``: not having Ollama is not an error.
     """
     say = progress or (lambda message: None)
+    auto = agent == "auto"
     agent = bool(agent or deep)
     _require_tools()
     agent_events: list[dict] = []
@@ -444,7 +446,7 @@ def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool =
     agent_model = ""
     if agent:
         agent_url, agent_cidr, agent_model = ollama_settings()
-        status = ollama_status(agent_url, agent_model)
+        status = ollama_status(agent_url, model or agent_model)
         agent_model = status["model"]
         if status["reachable"] and status["model_present"] and agent_cidr:
             say(f"AI agent ready: Ollama model {agent_model} at {agent_url}")
@@ -452,7 +454,10 @@ def run(root: Path, progress: Callable[[str], None] | None = None, agent: bool =
         else:
             problem = status["problem"] or "AGENTGUARD_OLLAMA_CIDR is required for a non-IP Ollama address"
             say("AI agent skipped: " + problem)
-            agent_events.append({"type": "agent_error", "error": "agent skipped before it started: " + problem})
+            if auto:
+                agent_events.append({"type": "agent_skipped", "reason": problem})
+            else:
+                agent_events.append({"type": "agent_error", "error": "agent skipped before it started: " + problem})
             agent = False
     say("Checking Kubernetes cluster")
     _preflight()

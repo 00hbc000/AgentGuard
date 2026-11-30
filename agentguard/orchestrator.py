@@ -171,7 +171,8 @@ def _smart_skip_reason(findings: list[Finding], status: str, root: Path) -> str 
 def scan(source: str, *, workspace_base: Path | None = None, include_external: bool = True,
          output_dir: Path | None = None, dynamic: bool = False,
          force_dynamic: bool = False,
-         scan_mode: str | None = None, progress: Progress | None = None) -> ScanResult:
+         scan_mode: str | None = None, agent: str | None = None, agent_model: str = "",
+         progress: Progress | None = None) -> ScanResult:
     """Run ingestion, static analysis, the decision gate and (optionally) the sandbox.
 
     ``progress(stage, message)`` is called as each stage starts so callers (CLI, dashboard)
@@ -189,6 +190,11 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
             raise ValueError("scan_mode must be one of: " + ", ".join(SCAN_MODES))
         dynamic = scan_mode in {"smart", "sandbox", "deep"}
         force_dynamic = scan_mode in {"sandbox", "deep"}
+    if agent not in (None, "auto", "on", "off"):
+        raise ValueError("agent must be auto, on or off")
+    # Smart scan uses the AI agent when Ollama is ready; Static + dynamic is scripted-only unless asked.
+    agent_option = {"smart": "auto", "deep": True}.get(scan_mode, False) if agent is None \
+        else {"auto": "auto", "on": True, "off": False}[agent]
     smart = scan_mode == "smart"
     scan_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
@@ -257,7 +263,7 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
             say("sandbox", "Starting Kubernetes sandbox verification")
             try:
                 dynamic_result = run_dynamic(root, progress=lambda message: say("sandbox", message),
-                                           agent=scan_mode == "deep")
+                                           agent=agent_option, model=agent_model)
                 findings.extend(dynamic_result.findings)
                 dynamic_payload = dynamic_result.to_dict()
                 if dynamic_result.status == "error":
