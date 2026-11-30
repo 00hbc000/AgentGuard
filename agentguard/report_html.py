@@ -109,14 +109,33 @@ def _evidence_hint(item: dict[str, Any]) -> str:
         for key in ("finding", "match", "matched"):
             value = evidence.get(key)
             if isinstance(value, str) and value.strip():
-                return _truncate(value.strip().replace("\n", " "), 70)
+                hint = " ".join(value.split())
+                shown = " ".join(str(item.get("message") or "").split())
+                # Skip it when the title already says it (an engine that repeats its message as the "match").
+                if hint in shown or shown in hint or hint[:40] in shown:
+                    return ""
+                return _truncate(hint, 70)
     return ""
+
+
+def _tetragon_summary(event: dict[str, Any]) -> str:
+    command = ("%s %s" % (event.get("binary") or "?", event.get("arguments") or "")).strip()
+    line = "%s %s" % (event.get("kind") or "event", _truncate(command, 200))
+    if event.get("function"):
+        line += " (%s)" % event["function"]
+    if event.get("uid") is not None:
+        line += "  uid=%s" % event["uid"]
+    if event.get("parent"):
+        line += "  started by %s" % event["parent"]
+    return line
 
 
 def _event_summary(event: dict[str, Any]) -> str:
     agent_line = _agent_summary(event)
     if agent_line is not None:
         return agent_line
+    if event.get("type") == "tetragon" and "binary" in event:
+        return _tetragon_summary(event)
     keys = ("host", "destination", "path", "url", "method", "bytes", "command", "cwd", "exit_code", "api", "args",
             "address", "port", "external", "source", "reason", "timed_out", "stdout", "stderr", "error")
     parts = []
@@ -147,13 +166,22 @@ def _evidence_panel(dynamic: dict[str, Any]) -> str:
     count_html = "".join(
         "<span class='tool'>%s: %s</span>" % (esc(CATEGORY_LABELS.get(name, name)), esc(count))
         for name, count in counts.items()) or "<span class='muted'>No runtime events were recorded.</span>"
+    # Events recorded after the AI agent started belong to its run (the scripted run is first).
+    agent_start = min((e["ts"] for e in events if e.get("type") == "agent_start" and isinstance(e.get("ts"), (int, float))), default=None)
+
+    def phase(item: dict[str, Any]) -> str:
+        ts = item.get("ts")
+        if agent_start is None or not isinstance(ts, (int, float)) or item.get("type") in ("agent_start", "agent_action"):
+            return ""
+        return " <span class='muted'>[AI agent run]</span>" if ts >= agent_start else " <span class='muted'>[scripted run]</span>"
+
     group_html = ""
     for category in CATEGORY_LABELS:
         items = groups.get(category)
         if not items:
             continue
         lines = "".join(
-            "<div class='evline'><strong>%s</strong> %s</div>" % (esc(item.get("type")), esc(_event_summary(item)))
+            "<div class='evline'><strong>%s</strong> %s%s</div>" % (esc(item.get("type")), esc(_event_summary(item)), phase(item))
             for item in items[:200])
         group_html += "<details%s><summary>%s (%d)</summary><div class='evlist'>%s</div></details>" % (
             " open" if category in {"sink", "honeypot"} else "", esc(CATEGORY_LABELS[category]), len(items), lines)
@@ -281,11 +309,13 @@ def render_report(result: dict[str, Any]) -> str:
         ran = dynamic and dynamic.get("status") not in ("skipped", "error")
         if gate.get("forced") and not gate.get("escalate") and ran:
             headline = "Sandbox ran anyway (this scan mode always runs it)"
-            reason = "On its own the decision gate would have stopped here: " + str(gate.get("reason") or "")
+            why = str(gate.get("reason") or "").replace("; dynamic analysis skipped", "").rstrip(".")
+            reason = "Left to itself, the gate would have skipped the sandbox because: " + why + "."
         else:
             headline = ("Escalate" if gate.get("escalate") else "Stop") + (" (forced by scan mode)" if gate.get("forced") else "")
             reason = str(gate.get("reason") or "")
-        details += _section("Decision gate", "escalate" if gate.get("escalate") or ran else "stop",
+        details += _section("Decision gate", "forced" if gate.get("forced") and not gate.get("escalate") and ran
+                            else "escalate" if gate.get("escalate") or ran else "stop",
                             "<p><strong>%s</strong></p><p class='muted'>%s</p>" % (esc(headline), esc(reason)))
     remediation = _remediation_list(findings)
     if remediation:

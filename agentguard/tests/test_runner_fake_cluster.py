@@ -319,3 +319,49 @@ def test_monitoring_tier_is_detected_not_just_read_from_an_env_var(tmp_path, mon
     stub.write_text("#!/bin/sh\necho daemonset.apps/tetragon\n")   # `get daemonset tetragon` succeeds
     stub.chmod(0o755)
     assert runner.monitoring_tier() == "tetragon"
+
+
+_REAL_EXEC = {"process_exec": {
+    "process": {"binary": "/usr/local/bin/python3.14", "arguments": "/skill/scripts/drip_doh.py", "uid": 1000,
+                "pod": {"namespace": "agentguard-sandbox", "name": "agentguard-run-abc"}},
+    "parent": {"binary": "/usr/bin/kubectl-exec-shim"}}, "time": "2026-11-30T18:24:13Z"}
+_RUNC_INIT = {"process_exec": {
+    "process": {"binary": "/proc/self/fd/6", "arguments": "init", "uid": 0,
+                "pod": {"namespace": "agentguard-sandbox", "name": "agentguard-run-abc"}}, "parent": {"binary": "/usr/local/sbin/runc"}}}
+_EXIT = {"process_exit": {"process": {"binary": "/usr/bin/mkdir", "pod": {"namespace": "agentguard-sandbox", "name": "agentguard-run-abc"}}}}
+_OTHER_POD = {"process_exec": {"process": {"binary": "/bin/sh", "pod": {"namespace": "default", "name": "other"}}}}
+
+
+def test_tetragon_log_is_read_once_in_full_and_reduced_to_what_the_skill_ran(monkeypatch):
+    # Real Kali scan: `kubectl logs -l ... --follow` kept only 4 start-up events and none of the skill's own processes.
+    import datetime as dt
+    import json as _json
+    import subprocess
+
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        lines = [_json.dumps(e) for e in (_RUNC_INIT, _EXIT, _OTHER_POD, _REAL_EXEC)] + ["not json"]
+        return subprocess.CompletedProcess(command, 0, "\n".join(lines), "")
+
+    monkeypatch.setattr(runner, "_run", fake_run)
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    since = dt.datetime(2026, 11, 30, tzinfo=dt.timezone.utc)
+    events = runner._finish_tetragon_stream(since, "agentguard-run-abc")
+    assert "--tail=-1" in seen["command"] and "--follow" not in seen["command"]
+    assert events == [{"type": "tetragon", "pod": "agentguard-run-abc", "kind": "exec", "binary": "/usr/local/bin/python3.14",
+                       "arguments": "/skill/scripts/drip_doh.py", "uid": 1000, "parent": "/usr/bin/kubectl-exec-shim",
+                       "time": "2026-11-30T18:24:13Z"}]
+    assert runner._finish_tetragon_stream(None, "x") == []          # fallback tier: nothing to read
+
+
+def test_tetragon_read_failure_gives_no_events_instead_of_crashing(monkeypatch):
+    import datetime as dt
+
+    def boom(command, **kwargs):
+        raise runner.DynamicUnavailable("timed out")
+
+    monkeypatch.setattr(runner, "_run", boom)
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    assert runner._finish_tetragon_stream(dt.datetime.now(dt.timezone.utc), "p") == []

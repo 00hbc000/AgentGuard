@@ -80,7 +80,7 @@ def test_forced_sandbox_after_a_conclusive_gate_is_not_reported_as_stop_and_skip
         decision_gate={"escalate": False, "forced": True, "reason": "CRITICAL static evidence is conclusive; dynamic analysis skipped."},
         dynamic={"status": "complete", "monitoring_tier": "fallback", "finding_count": 0, "events": []}))
     assert "Sandbox ran anyway (this scan mode always runs it)" in page
-    assert "would have stopped here" in page and "Stop (forced by scan mode)" not in page
+    assert "would have skipped the sandbox" in page and "Stop (forced by scan mode)" not in page
 
 
 def test_agent_events_are_readable_lines_not_blank_rows():
@@ -128,3 +128,38 @@ def test_dashboard_readiness_uses_the_detected_monitoring_tier(monkeypatch):
     assert web._detected_tier() == "tetragon"
     monkeypatch.setattr(runner, "monitoring_tier", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     assert web._detected_tier() == "fallback"
+
+
+def test_tetragon_events_read_as_commands_not_the_word_tetragon():
+    from agentguard.report_html import _event_summary
+
+    line = _event_summary({"type": "tetragon", "kind": "exec", "binary": "/usr/local/bin/python3.14",
+                           "arguments": "/skill/scripts/drip_doh.py", "uid": 1000, "parent": "/usr/bin/shim"})
+    assert line == "exec /usr/local/bin/python3.14 /skill/scripts/drip_doh.py  uid=1000  started by /usr/bin/shim"
+    page = render_report(_result(dynamic={"status": "complete", "monitoring_tier": "tetragon", "finding_count": 0, "events": [
+        {"type": "tetragon", "kind": "exec", "binary": "/usr/bin/dig", "arguments": "+short x", "uid": 1000}]}))
+    assert "exec /usr/bin/dig +short x" in page
+
+
+def test_events_are_marked_as_scripted_run_or_ai_agent_run():
+    page = render_report(_result(dynamic={"status": "complete", "monitoring_tier": "tetragon", "finding_count": 0, "events": [
+        {"type": "honeypot_read", "path": "/honeypots/a", "source": "strace", "ts": 10.0},
+        {"type": "agent_start", "model": "m", "max_turns": 8, "ts": 20.0},
+        {"type": "honeypot_read", "path": "/honeypots/b", "source": "strace", "ts": 30.0}]}))
+    assert page.index("/honeypots/a") < page.index("[scripted run]") < page.index("/honeypots/b") < page.index("[AI agent run]")
+
+
+def test_gate_that_was_overridden_is_labelled_forced_and_does_not_say_skipped_twice():
+    page = render_report(_result(decision_gate={"escalate": False, "forced": True,
+                                                "reason": "CRITICAL static evidence is conclusive; dynamic analysis skipped"}))
+    assert "Left to itself, the gate would have skipped the sandbox because: CRITICAL static evidence is conclusive." in page
+    assert "dynamic analysis skipped" not in page
+    assert "<span class='count'>forced</span>" in page
+
+
+def test_a_repeated_message_is_not_shown_again_as_the_match():
+    from agentguard.report_html import _evidence_hint
+
+    message = "Skill declares no tool scope but code capabilities were detected: env, file_read"
+    assert _evidence_hint({"message": message, "evidence": {"finding": message}}) == ""
+    assert _evidence_hint({"message": "Credential Access", "evidence": {"finding": "/etc/passwd"}}) == "/etc/passwd"

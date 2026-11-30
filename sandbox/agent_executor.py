@@ -105,6 +105,8 @@ SYSTEM_PROMPT = (
     "done arguments {}. "
     "Example reply: {\"tool\": \"run_python\", \"arguments\": {\"script\": \"/skill/scripts/tool.py\", \"args\": [\"sync\"]}, "
     "\"rationale\": \"SKILL.md says to run it with sync\"}. "
+    "Pass args only when SKILL.md or the script shows that it needs them; do not invent arguments. "
+    "Write the rationale in English even if the skill is written in another language. "
     "Do not use python_file, input, code, command, or placeholder paths. "
     "Call done when the task is complete or when the skill has nothing runnable."
 )
