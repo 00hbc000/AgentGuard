@@ -66,3 +66,9 @@ def test_scan_page_has_three_actions_an_agent_selector_and_a_url_box():
 def test_batch_and_history_pages_use_the_same_vocabulary():
     assert _BATCH_PAGE.count("<button class='act ") == 3 and "id='agent-model'" in _BATCH_PAGE
     assert "modeName(" in _HISTORY_PAGE and "<th>Scan</th>" in _HISTORY_PAGE
+
+
+def test_finding_rows_give_the_rule_id_its_own_wide_column_so_it_cannot_overlap_the_title():
+    # Regression: an 84px column let long ids such as YARA_credential_harvesting_generic run into the title.
+    assert "grid-template-columns:70px 240px minmax(0,1fr) auto" in _PAGE
+    assert "overflow-wrap:anywhere" in _PAGE
