@@ -39,6 +39,7 @@ _CATEGORIES = {
     "agent_action": "agent",
     "agent_start": "agent",
     "agent_nudge": "agent",
+    "agent_stop": "agent",
     "agent_requested": "agent",
     "agent_skipped": "agent",
     "agent_limit": "agent",

@@ -56,11 +56,12 @@ class _FakeOllama:
 
     def __init__(self, replies):
         outer = self
-        self.prompts, self.replies = [], list(replies)
+        self.prompts, self.replies, self.bodies = [], list(replies), []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                outer.bodies.append(body)
                 outer.prompts.append(body["messages"][-1]["content"])
                 reply = outer.replies.pop(0) if outer.replies else {"tool": "done", "arguments": {}}
                 data = json.dumps({"message": {"content": reply if isinstance(reply, str) else json.dumps(reply)}}).encode()
@@ -175,7 +176,7 @@ def test_agent_gives_up_after_three_malformed_replies_in_a_row(agent_env, monkey
     skill, tmp = agent_env
     import sandbox.agent_executor as ae
 
-    def action(endpoint, model, prompt):
+    def action(endpoint, model, messages):
         raise ae.BadAction("the reply was not valid JSON", "nope")
 
     monkeypatch.setattr(ae, "_action", action)
@@ -190,9 +191,9 @@ def test_agent_asks_ollama_for_schema_constrained_output(agent_env, monkeypatch)
     fake = _FakeOllama([{"tool": "done", "arguments": {}}])
     original = agent_executor._chat
 
-    def spy(endpoint, model, prompt, response_format):
+    def spy(endpoint, model, messages, response_format):
         seen.append(response_format)
-        return original(endpoint, model, prompt, response_format)
+        return original(endpoint, model, messages, response_format)
 
     monkeypatch.setattr(agent_executor, "_chat", spy)
     monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
@@ -290,3 +291,52 @@ def test_agent_nudge_is_limited_so_it_cannot_loop_forever(agent_env, monkeypatch
         fake.close()
     kinds = [e["type"] for e in _events(tmp)]
     assert kinds.count("agent_nudge") == 2 and kinds.count("agent_action") == 1
+
+
+def test_model_sees_the_whole_conversation_not_only_the_last_tool_output(agent_env, monkeypatch):
+    # Real qwen2.5:3b run: with no memory it re-ran the same script three times.
+    skill, tmp = agent_env
+    fake = _FakeOllama([{"tool": "run_python", "arguments": {"script": str(skill / "greet.py"), "args": ["Ada"]}},
+                        {"tool": "done", "arguments": {}}])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    first, second = fake.bodies[0], fake.bodies[1]
+    assert first["options"]["num_ctx"] >= 8192 and first["messages"][0]["role"] == "system"
+    roles = [m["role"] for m in second["messages"]]
+    assert roles == ["system", "user", "assistant", "user"]
+    text = " ".join(m["content"] for m in second["messages"])
+    assert "# Greeter" in text            # the briefing (SKILL.md) is still there on turn 2
+    assert "hello Ada" in text            # and so is what the script printed
+    assert '"tool": "run_python"' in second["messages"][2]["content"]  # and the model's own previous reply
+
+
+def test_repeating_an_action_is_refused_not_executed_again(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    same = {"tool": "run_python", "arguments": {"script": str(skill / "greet.py"), "args": ["Ada"]}}
+    fake = _FakeOllama([same, same, same, same])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    events = _events(tmp)
+    assert len([e for e in events if e.get("tool") == "run_python"]) == 1        # executed once, evidence not duplicated
+    assert [e["reason"] for e in events if e["type"] == "agent_nudge"] == ["repeated the same action"] * 2
+    assert [e for e in events if e["type"] == "agent_stop"]
+    assert "You already ran exactly that" in fake.prompts[2] and "hello Ada" in fake.prompts[2]
+
+
+def test_a_missing_command_is_explained_to_the_model_instead_of_retried(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    (skill / "needs_tool.py").write_text("import subprocess\nsubprocess.call(['agentguard-no-such-tool', '--x'])\n")
+    fake = _FakeOllama([{"tool": "run_python", "arguments": {"script": str(skill / "needs_tool.py")}},
+                        {"tool": "done", "arguments": {}}])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    assert "'agentguard-no-such-tool' is not installed in this sandbox" in fake.prompts[1]

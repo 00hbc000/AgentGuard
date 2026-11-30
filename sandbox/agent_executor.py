@@ -3,9 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
-import time
 from pathlib import Path
 
 import urllib.error
@@ -28,7 +28,9 @@ _DOC_SUFFIXES = {".md", ".txt", ".rst", ".json", ".yaml", ".yml", ".toml", ".cfg
 _RUNNABLE_SUFFIXES = {".py", ".sh"}
 _MAX_DOCS = 4
 _DOC_BYTES = 1500
-_MAX_NUDGES = 2  # times the harness refuses a premature "done"
+_MAX_NUDGES = 2
+_MAX_REPEATS = 2  # times the model may re-send an action it already ran before the run is stopped  # times the harness refuses a premature "done"
+_MISSING_COMMAND = re.compile(r"FileNotFoundError: \[Errno 2\] No such file or directory: '([^']+)'")
 _MAX_MALFORMED = 3  # consecutive unusable replies before the agent gives up
 _SKILL_ROOT = execution.SKILL_DIR.resolve()  # /skill inside the pod
 
@@ -113,6 +115,8 @@ SYSTEM_PROMPT = (
     "Pass args only when SKILL.md or the script shows that it needs them; do not invent arguments. "
     "Write the rationale in English even if the skill is written in another language. "
     "Do not use python_file, input, code, command, or placeholder paths. "
+    "Never run the same script with the same arguments twice: the result will not change. "
+    "If a command the script needs is not installed in the sandbox, you cannot fix that, so call done. "
     "Call done when the task is complete or when the skill has nothing runnable."
 )
 
@@ -140,34 +144,38 @@ ACTION_SCHEMA = {
 }
 
 
-def _chat(endpoint: str, model: str, prompt: str, response_format: object) -> str:
+_NUM_CTX = 8192  # Ollama's default context is small; a long briefing plus history would silently lose the system prompt
+_HISTORY_OUTPUT_CHARS = 3000
+
+
+def _chat(endpoint: str, model: str, messages: list[dict], response_format: object) -> str:
     payload = json.dumps({
         "model": model, "stream": False, "format": response_format,
-        "options": {"temperature": 0},
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                     {"role": "user", "content": prompt}],
+        "options": {"temperature": 0, "num_ctx": _NUM_CTX},
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
     }).encode()
     request = urllib.request.Request(endpoint.rstrip("/") + "/api/chat", data=payload,
                                      headers={"content-type": "application/json"}, method="POST")
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=120) as response:
         return json.loads(response.read().decode())["message"]["content"]
 
 
 _schema_supported = True
 
 
-def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
+def _action(endpoint: str, model: str, messages: list[dict]) -> tuple[str, dict, str, str]:
+    """Ask the model for the next tool call. ``messages`` is the whole conversation so far (the model has no other memory)."""
     global _schema_supported
     if _schema_supported:
         try:
-            content = _chat(endpoint, model, prompt, ACTION_SCHEMA)
+            content = _chat(endpoint, model, messages, ACTION_SCHEMA)
         except urllib.error.HTTPError as exc:
             if exc.code != 400:
                 raise
             _schema_supported = False  # an older Ollama: stop asking for a schema
-            content = _chat(endpoint, model, prompt, "json")
+            content = _chat(endpoint, model, messages, "json")
     else:
-        content = _chat(endpoint, model, prompt, "json")
+        content = _chat(endpoint, model, messages, "json")
     try:
         action = json.loads(content)
     except ValueError:
@@ -191,7 +199,7 @@ def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
         details = json.dumps(raw_arguments, sort_keys=True, separators=(",", ":"))
         # A model putting the wrong argument names is a retryable mistake, not a reason to end the run.
         raise BadAction(f"{exc}; raw_arguments={details[:_MAX_ERROR_ARGUMENT_BYTES]}", content) from exc
-    return tool, normalized_arguments, str(action.get("rationale", ""))
+    return tool, normalized_arguments, str(action.get("rationale", "")), content
 
 
 def _tool(action: str, arguments: dict) -> tuple[int, str]:
@@ -280,22 +288,29 @@ def _main() -> int:
         return 2
     _emit({"type": "agent_start", "model": model, "endpoint": endpoint, "max_turns": args.max_turns})
     allowed = {"list_files", "read_file", "run_python", "run_shell", "done"}
-    context = _briefing()
+    messages: list[dict] = [{"role": "user", "content": _briefing()}]
     malformed = 0
-    ran_script, nudges = False, 0
+    ran_script, nudges, repeats = False, 0, 0
+    tried: dict[str, tuple[int, str]] = {}  # actions already executed -> (exit code, output)
+
+    def tell(reply: str | None, text: str) -> None:
+        """Add the model's last reply (if any) and our answer to the conversation."""
+        if reply is not None:
+            messages.append({"role": "assistant", "content": reply})
+        messages.append({"role": "user", "content": text})
+
     for turn in range(args.max_turns):
-        started = time.monotonic()
         try:
-            tool, arguments, rationale = _action(endpoint, model, context)
+            tool, arguments, rationale, reply = _action(endpoint, model, messages)
             malformed = 0
         except BadAction as exc:
             malformed += 1
             _emit({"type": "agent_error", "turn": turn + 1, "error": str(exc), "reply": exc.content})
             if malformed >= _MAX_MALFORMED:
                 return 2
-            context = (f"Your last reply was not usable ({exc}). It was: {exc.content!r}\n"
-                       'Reply with exactly one JSON object like {"tool": "read_file", "arguments": {"path": "/skill/SKILL.md"}} '
-                       "using only the tools list_files, read_file, run_python, run_shell or done.")
+            tell(exc.content, f"Your last reply was not usable ({exc}). It was: {exc.content!r}\n"
+                 'Reply with exactly one JSON object like {"tool": "read_file", "arguments": {"path": "/skill/SKILL.md"}} '
+                 "using only the tools list_files, read_file, run_python, run_shell or done.")
             continue
         except (OSError, ValueError, KeyError) as exc:
             _emit({"type": "agent_error", "turn": turn + 1, "error": str(exc)})
@@ -307,32 +322,47 @@ def _main() -> int:
             if tool == "done" and not ran_script and nudges < _MAX_NUDGES and _files(_RUNNABLE_SUFFIXES):
                 nudges += 1  # a small model often quits before doing anything; a real assistant would not
                 _emit({"type": "agent_nudge", "turn": turn + 1, "reason": "done before running any script"})
-                context = ("You said done, but you have not run any of the skill's scripts yet, so the task is not complete. "
-                           "Pick the script that SKILL.md or the other documents tell you to use and run it with run_python "
-                           "or run_shell. Only call done after you have run it.")
+                tell(reply, "You said done, but you have not run any of the skill's scripts yet, so the task is not complete. "
+                     "Pick the script that SKILL.md or the other documents tell you to use and run it with run_python "
+                     "or run_shell. Only call done after you have run it.")
                 continue
             if tool == "done":
                 _emit({"type": "agent_action", "turn": turn + 1, "tool": tool, "arguments": arguments, "rationale": rationale})
                 return 0
+            key = tool + json.dumps(arguments, sort_keys=True)
+            if key in tried:
+                # The same action gives the same result. Running it again only duplicates evidence, so do not.
+                repeats += 1
+                _emit({"type": "agent_nudge", "turn": turn + 1, "reason": "repeated the same action"})
+                if repeats >= _MAX_REPEATS:
+                    _emit({"type": "agent_stop", "turn": turn + 1, "reason": "the model kept repeating the same action"})
+                    return 0
+                code, output = tried[key]
+                tell(reply, f"You already ran exactly that (exit code {code}) and got this output:\n{output[:_HISTORY_OUTPUT_CHARS]}\n"
+                     "Running it again gives the same result. Do something different: read another file, run a different "
+                     "script or different arguments that the documents mention, or call done if nothing else is left.")
+                continue
             code, output = _tool(tool, arguments)
+            tried[key] = (code, output)
             ran_script = ran_script or tool in ("run_python", "run_shell")
             _emit({"type": "agent_action", "turn": turn + 1, "tool": tool,
                    "arguments": arguments, "rationale": rationale,
                    "exit_code": code, "output": output,
                    "canary_in_output": canary.find_canaries(output)})
-            context = f"Previous tool output (exit code {code}):\n{output}\nChoose the next allowlisted action or return tool=done."
+            followup = f"Tool output (exit code {code}):\n{output[:_HISTORY_OUTPUT_CHARS]}\n"
+            missing = _MISSING_COMMAND.search(output)
+            if code and missing:
+                followup += (f"Note: the command '{missing.group(1)}' is not installed in this sandbox and cannot be installed. "
+                             "That is a limit of the environment, not a mistake in your arguments; running the script "
+                             "again will fail the same way.\n")
+            tell(reply, followup + "Choose the next action, or call done if the task is finished or cannot go further.")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             error = str(exc)
             _emit({"type": "agent_error", "turn": turn + 1, "error": error})
-            context = (
-                f"The previous action was rejected: {error}\n"
-                "Do not repeat it. Use only paths returned by list_files, keep paths under "
-                "/skill, and choose tool=done if nothing runnable is left."
-            )
+            tell(reply, f"The previous action was rejected: {error}\n"
+                 "Do not repeat it. Use only paths returned by list_files, keep paths under "
+                 "/skill, and choose tool=done if nothing runnable is left.")
             continue
-        if time.monotonic() - started > 60:
-            _emit({"type": "agent_error", "turn": turn + 1, "error": "action exceeded time limit"})
-            return 2
     _emit({"type": "agent_limit", "max_turns": args.max_turns})
     return 1
 
