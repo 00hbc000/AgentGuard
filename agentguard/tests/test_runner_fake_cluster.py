@@ -305,3 +305,17 @@ def test_explicit_model_overrides_the_default(fake_cluster, monkeypatch):
     result = runner.run(SAMPLES / "benign-csv-stats", agent="auto", model="llama3.1:8b")
     assert asked == ["llama3.1:8b"] and 'value: "llama3.1:8b"' in (fake_cluster / "pod.yaml").read_text()
     assert result.coverage["agent_requested"] is True
+
+
+def test_monitoring_tier_is_detected_not_just_read_from_an_env_var(tmp_path, monkeypatch):
+    # Real Kali: the dashboard said "monitoring: fallback" while the scan itself used Tetragon.
+    assert runner.monitoring_tier() in {"fallback", "tetragon"}
+    monkeypatch.setenv("AGENTGUARD_MONITORING_TIER", "custom")
+    assert runner.monitoring_tier() == "custom"
+    monkeypatch.delenv("AGENTGUARD_MONITORING_TIER")
+    monkeypatch.setenv("PATH", str(tmp_path))                      # no kubectl at all
+    assert runner.monitoring_tier() == "fallback"
+    stub = tmp_path / "kubectl"
+    stub.write_text("#!/bin/sh\necho daemonset.apps/tetragon\n")   # `get daemonset tetragon` succeeds
+    stub.chmod(0o755)
+    assert runner.monitoring_tier() == "tetragon"

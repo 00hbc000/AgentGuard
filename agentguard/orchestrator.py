@@ -149,6 +149,22 @@ def _has_executable_content(root: Path) -> bool:
 
 Progress = Callable[[str, str], None]
 
+def _drop_duplicates(findings: list[Finding]) -> list[Finding]:
+    """Remove findings that are identical in every way that matters (same tool, rule, place, message and evidence).
+
+    An engine sometimes reports the same match twice; two matches on the same line stay, because the report shows
+    what each one matched.
+    """
+    seen: set[tuple] = set()
+    unique: list[Finding] = []
+    for finding in findings:
+        key = (finding.tool, finding.fingerprint, json.dumps(finding.evidence, sort_keys=True, default=str))
+        if key not in seen:
+            seen.add(key)
+            unique.append(finding)
+    return unique
+
+
 def _static_says_malicious(findings: list[Finding], status: str) -> bool:
     """True when the static findings alone already earn the ``malicious`` verdict."""
     from .verdict import build_verdict
@@ -230,6 +246,7 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
     say("static", "Running AgentGuard native rules (AG001-AG011)")
     native = scan_directory(root, nvidia_report=reports["nvidia"], cisco_report=reports["cisco"])
     findings.extend(native)
+    findings = _drop_duplicates(findings)
     status = _status(findings, tool_runs if include_external else [], root)
     gate_payload = None
     dynamic_payload = None

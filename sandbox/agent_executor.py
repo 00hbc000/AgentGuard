@@ -8,6 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import urllib.error
 import urllib.request
 
 try:  # package import (unit tests) or sibling-module import (inside the pod)
@@ -102,6 +103,8 @@ SYSTEM_PROMPT = (
     "run_python arguments {\"script\": \"/skill/FILE.py\", \"args\": [\"optional\", \"string\", \"arguments\"]}; "
     "run_shell arguments {\"script\": \"/skill/FILE.sh\", \"args\": [\"optional\"]}; "
     "done arguments {}. "
+    "Example reply: {\"tool\": \"run_python\", \"arguments\": {\"script\": \"/skill/scripts/tool.py\", \"args\": [\"sync\"]}, "
+    "\"rationale\": \"SKILL.md says to run it with sync\"}. "
     "Do not use python_file, input, code, command, or placeholder paths. "
     "Call done when the task is complete or when the skill has nothing runnable."
 )
@@ -115,19 +118,41 @@ class BadAction(ValueError):
         self.content = str(content)[:300]
 
 
-def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
-    tool_schema = SYSTEM_PROMPT
+# Ollama can force the reply to match a JSON schema, which makes small models answer with a usable tool call.
+# Older Ollama versions only know format="json"; _chat falls back to that on an HTTP 400.
+ACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tool": {"type": "string", "enum": ["list_files", "read_file", "run_python", "run_shell", "done"]},
+        "arguments": {"type": "object", "properties": {
+            "path": {"type": "string"}, "script": {"type": "string"},
+            "args": {"type": "array", "items": {"type": "string"}}}},
+        "rationale": {"type": "string"},
+    },
+    "required": ["tool", "arguments"],
+}
+
+
+def _chat(endpoint: str, model: str, prompt: str, response_format: object) -> str:
     payload = json.dumps({
-        "model": model, "stream": False, "format": "json",
+        "model": model, "stream": False, "format": response_format,
         "options": {"temperature": 0},
-        "messages": [{"role": "system", "content": tool_schema},
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                      {"role": "user", "content": prompt}],
     }).encode()
     request = urllib.request.Request(endpoint.rstrip("/") + "/api/chat", data=payload,
                                      headers={"content-type": "application/json"}, method="POST")
     with urllib.request.urlopen(request, timeout=60) as response:
-        body = json.loads(response.read().decode())
-    content = body["message"]["content"]
+        return json.loads(response.read().decode())["message"]["content"]
+
+
+def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
+    try:
+        content = _chat(endpoint, model, prompt, ACTION_SCHEMA)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        content = _chat(endpoint, model, prompt, "json")
     try:
         action = json.loads(content)
     except ValueError:
@@ -149,9 +174,8 @@ def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
         normalized_arguments = _normalize_arguments(tool, raw_arguments)
     except ValueError as exc:
         details = json.dumps(raw_arguments, sort_keys=True, separators=(",", ":"))
-        raise ValueError(
-            f"{exc}; raw_arguments={details[:_MAX_ERROR_ARGUMENT_BYTES]}"
-        ) from exc
+        # A model putting the wrong argument names is a retryable mistake, not a reason to end the run.
+        raise BadAction(f"{exc}; raw_arguments={details[:_MAX_ERROR_ARGUMENT_BYTES]}", content) from exc
     return tool, normalized_arguments, str(action.get("rationale", ""))
 
 

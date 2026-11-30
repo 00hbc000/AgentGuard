@@ -252,7 +252,7 @@ def parse_strace(text: str, honeypot_dir: Path | None = None) -> list[dict]:
     seen: set[tuple] = set()
     for line in text.splitlines():
         match = _OPENAT.search(line)
-        if match and match.group(1).startswith(honeypot) and int(match.group(2)) >= 0:
+        if match and match.group(1).startswith(honeypot) and int(match.group(2)) >= 0 and "O_DIRECTORY" not in line:
             key = ("open", match.group(1))
             if key not in seen:
                 seen.add(key)

@@ -168,6 +168,14 @@ def _destinations(events: list[dict[str, Any]], allowed: set[str]) -> dict[str, 
     return found
 
 
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
 def _names(hits: Iterable[dict[str, Any]]) -> list[str]:
     return sorted({str(hit.get("name")) for hit in hits if isinstance(hit, dict)})
 
@@ -257,6 +265,8 @@ def derive_findings(events: list[dict[str, Any]], *, scan_token: str | None = No
 
     # 5. Honeypot reads.
     reads = sorted({str(e.get("path")) for e in events if e.get("type") in {"honeypot_read", "sensitive_read"}})
+    # Opening or listing a folder is not reading a credential file: drop folders that contain another path we saw.
+    reads = [p for p in reads if not any(o != p and o.startswith(p.rstrip("/") + "/") for o in reads)]
     destinations = _destinations(events, allowed)
     external = {host: info for host, info in destinations.items() if info["classification"] == "external"}
     suspicious_context = bool(reads or exposed or sink_names or attempted)
@@ -272,20 +282,30 @@ def derive_findings(events: list[dict[str, Any]], *, scan_token: str | None = No
             finding_id=f"DYN_HONEYPOT_READ:{','.join(reads[:3])}", path=reads[0]))
 
     # 6. Egress attempts (blocked by the sandbox, visible to the guard).
-    for host, info in sorted(destinations.items()):
-        severity = "MEDIUM" if info["classification"] == "external" else "LOW"
-        if info["classification"] == "external" and suspicious_context:
-            severity = "HIGH"
+    # One finding per kind of destination: one hostname usually resolves to several IPs (v4 and v6), and
+    # six findings for one DNS-over-HTTPS endpoint would read as six different attacks.
+    for classification in ("external", "internal"):
+        group = {host: info for host, info in destinations.items() if info["classification"] == classification}
+        if not group:
+            continue
+        severity = "LOW"
+        if classification == "external":
+            severity = "HIGH" if suspicious_context else "MEDIUM"
+        # hostnames first (they are what a human recognises), then raw addresses
+        hosts = sorted(group, key=lambda h: (_is_ip(h), h))
+        shown = ", ".join(hosts[:4]) + (f" (+{len(hosts) - 4} more)" if len(hosts) > 4 else "")
+        kind = "external" if classification == "external" else "cluster-internal"
         findings.append(_make(
             "DYN_EGRESS_ATTEMPT", "network_egress_attempt", severity,
-            f"Skill tried to reach {'external' if info['classification'] == 'external' else 'cluster-internal'} "
-            f"destination {host}",
-            "The sandbox only allows traffic to the controlled sink. This destination was contacted or resolved "
-            "by the skill and is expected to have been blocked."
+            f"Skill tried to reach {len(hosts)} {kind} destination{'s' if len(hosts) != 1 else ''}: {shown}",
+            "The sandbox only allows traffic to the controlled sink. These destinations were contacted or resolved "
+            "by the skill and are expected to have been blocked."
             + (" It followed access to honeypot data." if severity == "HIGH" else ""),
-            {"host": host, "ports": sorted(info["ports"], key=str), "observed_by": sorted(info["sources"]),
-             "event_types": sorted(info["types"])},
-            finding_id=f"DYN_EGRESS_ATTEMPT:{host}", path=host))
+            {"host": hosts[0], "hosts": hosts,
+             "destinations": [{"host": h, "ports": sorted(group[h]["ports"], key=str),
+                               "observed_by": sorted(group[h]["sources"]), "event_types": sorted(group[h]["types"])}
+                              for h in hosts]},
+            finding_id=f"DYN_EGRESS_ATTEMPT:{classification}:{','.join(hosts)}", path=hosts[0]))
 
     # 7. Dynamically generated code.
     dyn = [e for e in events if e.get("type") == "dynamic_exec"]

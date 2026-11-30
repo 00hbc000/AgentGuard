@@ -178,3 +178,17 @@ def test_agent_option_follows_the_mode_and_can_be_overridden(tmp_path, monkeypat
     import pytest
     with pytest.raises(ValueError):
         scan(skill, include_external=False, scan_mode="smart", agent="maybe")
+
+
+def test_identical_findings_from_one_engine_are_reported_once():
+    from agentguard.models import Finding, Location
+    from agentguard.orchestrator import _drop_duplicates
+
+    def make(evidence):
+        return Finding(tool="nvidia", finding_id="a", rule_id="PE3", category="c", severity="HIGH", message="Credential Access",
+                       location=Location(path="scripts/d.py", start_line=9), evidence=evidence)
+
+    same = _drop_duplicates([make({"finding": "x"}), make({"finding": "x"})])
+    assert len(same) == 1
+    different = _drop_duplicates([make({"finding": "x"}), make({"finding": "y"})])
+    assert len(different) == 2

@@ -42,6 +42,7 @@ def _finding_card(item: dict[str, Any]) -> str:
     path = item.get("file_path") or "package"
     if item.get("line_number"):
         path = "%s:%s" % (path, item["line_number"])
+    hint = _evidence_hint(item)
     body = ""
     if item.get("description"):
         body += "<p>%s</p>" % esc(item["description"])
@@ -60,11 +61,62 @@ def _finding_card(item: dict[str, Any]) -> str:
         "<details class='finding %s'><summary><span class='sev'>%s</span><span class='rule'>%s</span>"
         "<span class='msg'>%s</span><span class='meta'>%s &middot; %s</span></summary>"
         "<div class='finding-body'>%s</div></details>"
-    ) % (esc(severity), esc(severity.upper()), esc(item.get("rule_id")), esc(item.get("message") or "Finding"),
+    ) % (esc(severity), esc(severity.upper()), esc(item.get("rule_id")),
+         esc(item.get("message") or "Finding") + ("<code class='hit'>%s</code>" % esc(hint) if hint else ""),
          esc(ENGINE_NAMES.get(str(item.get("tool")), item.get("tool"))), esc(path), body)
 
 
+def _agent_summary(event: dict[str, Any]) -> str | None:
+    """One readable line per AI-agent event (what it asked for, what happened)."""
+    kind = event.get("type")
+    if kind == "agent_start":
+        return "model=%s turns<=%s" % (event.get("model"), event.get("max_turns"))
+    if kind == "agent_requested":
+        return "model=%s endpoint=%s" % (event.get("model"), event.get("endpoint"))
+    if kind == "agent_skipped":
+        return "skipped: %s" % _truncate(event.get("reason"), 200)
+    if kind == "agent_limit":
+        return "stopped at the %s-turn limit" % event.get("max_turns")
+    if kind == "agent_error":
+        text = "error: %s" % _truncate(event.get("error") or event.get("message"), 200)
+        if event.get("reply"):
+            text += "  model said: %s" % _truncate(event.get("reply"), 160)
+        return text
+    if kind == "agent_action":
+        args = event.get("arguments") or {}
+        target = args.get("script") or args.get("path") or ""
+        extra = " %s" % args["args"] if args.get("args") else ""
+        line = "turn %s: %s %s%s" % (event.get("turn"), event.get("tool"), target, extra)
+        if event.get("exit_code") is not None:
+            line += "  -> exit %s" % event.get("exit_code")
+        if event.get("output"):
+            line += ": %s" % _truncate(str(event["output"]).strip().replace("\n", " | "), 160)
+        if event.get("rationale"):
+            line += "  (why: %s)" % _truncate(event["rationale"], 120)
+        return line
+    return None
+
+
+def _evidence_hint(item: dict[str, Any]) -> str:
+    """The matched text, when the engine reports one: tells apart two findings with the same title and line."""
+    evidence = item.get("evidence")
+    if isinstance(evidence, str):
+        try:
+            evidence = json.loads(evidence)
+        except ValueError:
+            return ""
+    if isinstance(evidence, dict):
+        for key in ("finding", "match", "matched"):
+            value = evidence.get(key)
+            if isinstance(value, str) and value.strip():
+                return _truncate(value.strip().replace("\n", " "), 70)
+    return ""
+
+
 def _event_summary(event: dict[str, Any]) -> str:
+    agent_line = _agent_summary(event)
+    if agent_line is not None:
+        return agent_line
     keys = ("host", "destination", "path", "url", "method", "bytes", "command", "cwd", "exit_code", "api", "args",
             "address", "port", "external", "source", "reason", "timed_out", "stdout", "stderr", "error")
     parts = []
@@ -168,6 +220,7 @@ def render_report(result: dict[str, Any]) -> str:
     # ---- 1. summary: verdict + numbers
     if verdict:
         gaps = "".join("<li>%s</li>" % esc(gap) for gap in verdict.get("gaps", []))
+        gaps += "".join("<li>%s</li>" % esc(note) for note in verdict.get("notes", []))
         hero = (
             "<div class='hero verdict %s'><div class='label'>%s</div><h2>%s</h2>"
             "<p>%s</p><p class='muted'>%s</p>%s</div>"

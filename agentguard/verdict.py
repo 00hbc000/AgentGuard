@@ -6,7 +6,31 @@ from typing import Any
 _ORDER = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 
+def agent_notes(payload: dict[str, Any]) -> list[str]:
+    """What the AI agent did, said plainly. Notes never change the verdict label (gaps can)."""
+    coverage = (payload.get("dynamic") or {}).get("coverage") or {}
+    model = coverage.get("agent_model") or "the model"
+    if coverage.get("agent_skipped"):
+        return ["The AI agent was skipped: " + str(coverage["agent_skipped"]).rstrip(".") + ". The scripted run was not affected."]
+    if not coverage.get("agent_requested"):
+        return []
+    actions, errors = int(coverage.get("agent_actions") or 0), int(coverage.get("agent_errors") or 0)
+    if errors and not actions:
+        return [f"The AI agent ({model}) could not use the skill: {coverage.get('agent_error_message') or 'unknown error'} "
+                "The scripted run and all monitors were not affected."]
+    if errors:
+        return [f"The AI agent ({model}) made {actions} tool call(s) and had {errors} problem(s): "
+                f"{coverage.get('agent_error_message') or 'see Agent events'}"]
+    return [f"The AI agent ({model}) made {actions} tool call(s) inside the sandbox."]
+
+
 def build_verdict(payload: dict[str, Any]) -> dict[str, Any]:
+    verdict = _build_verdict(payload)
+    verdict["notes"] = agent_notes(payload)
+    return verdict
+
+
+def _build_verdict(payload: dict[str, Any]) -> dict[str, Any]:
     """Return ``{"label", "headline", "reason", "recommendation", "evidence"}``.
 
     Labels: ``malicious`` (proven), ``high_risk``, ``suspicious``, ``no_findings`` and

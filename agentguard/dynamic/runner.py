@@ -22,7 +22,16 @@ class DynamicUnavailable(RuntimeError):
 
 
 def monitoring_tier() -> str:
-    return os.environ.get("AGENTGUARD_MONITORING_TIER", "fallback")
+    """``tetragon`` when the Tetragon DaemonSet is installed, else ``fallback``. The env var overrides detection."""
+    forced = os.environ.get("AGENTGUARD_MONITORING_TIER", "").strip()
+    if forced:
+        return forced
+    if shutil.which("kubectl") is None:
+        return "fallback"
+    try:
+        return _monitoring_tier()
+    except DynamicUnavailable:
+        return "fallback"
 
 
 def _run(command: list[str], *, input_text: str | None = None, timeout: int = 60) -> subprocess.CompletedProcess[str]:

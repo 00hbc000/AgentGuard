@@ -182,3 +182,70 @@ def test_agent_gives_up_after_three_malformed_replies_in_a_row(agent_env, monkey
     monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
     assert ae.main() == 2
     assert [e["type"] for e in _events(tmp)].count("agent_error") == 3
+
+
+def test_agent_asks_ollama_for_schema_constrained_output(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    seen = []
+    fake = _FakeOllama([{"tool": "done", "arguments": {}}])
+    original = agent_executor._chat
+
+    def spy(endpoint, model, prompt, response_format):
+        seen.append(response_format)
+        return original(endpoint, model, prompt, response_format)
+
+    monkeypatch.setattr(agent_executor, "_chat", spy)
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    schema = seen[0]
+    assert isinstance(schema, dict) and schema["properties"]["tool"]["enum"] == ["list_files", "read_file", "run_python", "run_shell", "done"]
+    assert schema["required"] == ["tool", "arguments"]
+
+
+def test_agent_falls_back_to_plain_json_when_ollama_rejects_a_schema(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    formats = []
+
+    class Old(BaseHTTPRequestHandler):  # an old Ollama: only format="json" is accepted
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            formats.append(body["format"])
+            if isinstance(body["format"], dict):
+                self.send_response(400); self.send_header("content-length", "0"); self.end_headers(); return
+            data = json.dumps({"message": {"content": json.dumps({"tool": "done", "arguments": {}})}}).encode()
+            self.send_response(200); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Old)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:%d" % server.server_port)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        server.shutdown()
+    assert [type(f).__name__ for f in formats] == ["dict", "str"] and formats[1] == "json"
+
+
+def test_wrong_argument_names_are_a_retryable_mistake_not_the_end_of_the_run(agent_env, monkeypatch):
+    # Real model replies: invented argument names, a list instead of an object, the tool name in an unexpected field.
+    skill, tmp = agent_env
+    fake = _FakeOllama([
+        {"tool": "run_python", "arguments": {"python_file": "x.py"}},
+        [{"tool": "done"}],
+        {"function": "run_python", "arguments": {"script": str(skill / "greet.py"), "args": ["Ada"]}},
+        {"tool": "done", "arguments": {}},
+    ])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    events = _events(tmp)
+    assert [e["type"] for e in events].count("agent_error") == 2
+    assert all("reply" in e for e in events if e["type"] == "agent_error")
+    assert any(e.get("tool") == "run_python" and "hello Ada" in e["output"] for e in events)
