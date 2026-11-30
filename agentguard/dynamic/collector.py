@@ -53,7 +53,7 @@ CATEGORY_LABELS = {
     "honeypot": "Honeypot access",
     "network": "Network activity",
     "execution": "Execution",
-    "agent": "Agent actions",
+    "agent": "AI agent (start, tool calls)",
     "tetragon": "Tetragon",
     "error": "Errors and gaps",
     "other": "Other",

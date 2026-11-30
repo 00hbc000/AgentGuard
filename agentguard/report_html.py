@@ -225,10 +225,15 @@ def render_report(result: dict[str, Any]) -> str:
     if dynamic and dynamic.get("status") not in ("skipped", "error"):
         details += _section("Runtime evidence", str(dynamic.get("finding_count", 0)), _evidence_panel(dynamic))
     if gate:
-        details += _section("Decision gate", "escalate" if gate.get("escalate") else "stop",
-                            "<p><strong>%s</strong>%s</p><p class='muted'>%s</p>" % (
-                                "Escalate" if gate.get("escalate") else "Stop", " (forced by scan mode)" if gate.get("forced") else "",
-                                esc(gate.get("reason"))))
+        ran = dynamic and dynamic.get("status") not in ("skipped", "error")
+        if gate.get("forced") and not gate.get("escalate") and ran:
+            headline = "Sandbox ran anyway (this scan mode always runs it)"
+            reason = "On its own the decision gate would have stopped here: " + str(gate.get("reason") or "")
+        else:
+            headline = ("Escalate" if gate.get("escalate") else "Stop") + (" (forced by scan mode)" if gate.get("forced") else "")
+            reason = str(gate.get("reason") or "")
+        details += _section("Decision gate", "escalate" if gate.get("escalate") or ran else "stop",
+                            "<p><strong>%s</strong></p><p class='muted'>%s</p>" % (esc(headline), esc(reason)))
     remediation = _remediation_list(findings)
     if remediation:
         details += _section("Remediation", "", "<ul class='cov'>%s</ul>" % remediation)

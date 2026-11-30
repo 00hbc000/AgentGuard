@@ -67,3 +67,14 @@ def test_critical_from_two_engines_is_malicious():
     two = build_verdict(payload("CRITICAL", [finding("X1", tool="cisco", severity="CRITICAL"),
                                              finding("TT3", tool="nvidia", severity="CRITICAL")]))
     assert two["label"] == "malicious" and "cisco" in two["reason"] and "nvidia" in two["reason"]
+
+
+def test_single_critical_after_a_sandbox_run_does_not_tell_the_user_to_run_the_sandbox():
+    before = build_verdict(payload("CRITICAL", [finding("TT3", "nvidia", "CRITICAL")], "sandbox"))
+    assert "Static + dynamic" in before["recommendation"]  # static-only: running the sandbox is the right next step
+    after = build_verdict(payload("CRITICAL", [finding("TT3", "nvidia", "CRITICAL"),
+                                               finding("DYN_EGRESS_ATTEMPT", "agentguard_sandbox", "HIGH")],
+                                  "sandbox", "complete", {"commands_run": 1}))
+    assert after["label"] == "high_risk"
+    assert "Static + dynamic" not in after["recommendation"]
+    assert "did not prove exfiltration" in after["reason"] and "1 runtime finding" in after["reason"]

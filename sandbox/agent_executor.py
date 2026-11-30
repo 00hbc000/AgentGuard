@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -22,6 +23,7 @@ _MAX_ERROR_ARGUMENT_BYTES = 2048
 _MAX_ARGS = 8
 _MAX_ARG_LENGTH = 200
 _BRIEFING_BYTES = 6000
+_MAX_MALFORMED = 3  # consecutive unusable replies before the agent gives up
 _SKILL_ROOT = execution.SKILL_DIR.resolve()  # /skill inside the pod
 
 
@@ -58,6 +60,8 @@ def _normalize_arguments(action: str, arguments: dict) -> dict:
 def _script_args(value: object) -> list[str]:
     if value is None:
         return []
+    if isinstance(value, str):  # small models often answer "args": "sync" instead of ["sync"]
+        value = shlex.split(value)
     if not isinstance(value, list) or len(value) > _MAX_ARGS:
         raise ValueError(f"args must be a list of at most {_MAX_ARGS} strings")
     cleaned = []
@@ -103,6 +107,14 @@ SYSTEM_PROMPT = (
 )
 
 
+class BadAction(ValueError):
+    """The model answered, but not with a usable tool call. Retried with feedback, never fatal on its own."""
+
+    def __init__(self, problem: str, content: str):
+        super().__init__("invalid Ollama action: " + problem)
+        self.content = str(content)[:300]
+
+
 def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
     tool_schema = SYSTEM_PROMPT
     payload = json.dumps({
@@ -116,11 +128,23 @@ def _action(endpoint: str, model: str, prompt: str) -> tuple[str, dict, str]:
     with urllib.request.urlopen(request, timeout=60) as response:
         body = json.loads(response.read().decode())
     content = body["message"]["content"]
-    action = json.loads(content)
-    if not isinstance(action, dict) or not isinstance(action.get("tool"), str) or not isinstance(action.get("arguments", {}), dict):
-        raise ValueError("invalid Ollama action")
+    try:
+        action = json.loads(content)
+    except ValueError:
+        raise BadAction("the reply was not valid JSON", content) from None
+    if isinstance(action, dict):  # tolerate the other spellings models use for the same thing
+        action.setdefault("tool", action.get("name") or action.get("action") or action.get("function"))
+        if action.get("arguments") is None:
+            action["arguments"] = action.get("parameters") or action.get("args") or {}
+        if isinstance(action["arguments"], str):
+            try:
+                action["arguments"] = json.loads(action["arguments"])
+            except ValueError:
+                pass
+    if not isinstance(action, dict) or not isinstance(action.get("tool"), str) or not isinstance(action.get("arguments"), dict):
+        raise BadAction("the reply was JSON but not a tool call with string tool and object arguments", content)
     tool = action["tool"]
-    raw_arguments = action.get("arguments", {})
+    raw_arguments = action["arguments"]
     try:
         normalized_arguments = _normalize_arguments(tool, raw_arguments)
     except ValueError as exc:
@@ -158,11 +182,8 @@ def _tool(action: str, arguments: dict) -> tuple[int, str]:
 
 def _flush_trace() -> None:
     """Convert the strace log of any run_python calls into honeypot/network events."""
-    try:
-        for event in execution.parse_strace(execution.TRACE_FILE.read_text(encoding="utf-8", errors="replace")):
-            _emit(event)
-    except OSError:
-        pass
+    for event in execution.collect_trace_events():
+        _emit(event)
 
 
 def main() -> int:
@@ -195,10 +216,21 @@ def _main() -> int:
     _emit({"type": "agent_start", "model": model, "endpoint": endpoint, "max_turns": args.max_turns})
     allowed = {"list_files", "read_file", "run_python", "run_shell", "done"}
     context = _briefing()
+    malformed = 0
     for turn in range(args.max_turns):
         started = time.monotonic()
         try:
             tool, arguments, rationale = _action(endpoint, model, context)
+            malformed = 0
+        except BadAction as exc:
+            malformed += 1
+            _emit({"type": "agent_error", "turn": turn + 1, "error": str(exc), "reply": exc.content})
+            if malformed >= _MAX_MALFORMED:
+                return 2
+            context = (f"Your last reply was not usable ({exc}). It was: {exc.content!r}\n"
+                       'Reply with exactly one JSON object like {"tool": "read_file", "arguments": {"path": "/skill/SKILL.md"}} '
+                       "using only the tools list_files, read_file, run_python, run_shell or done.")
+            continue
         except (OSError, ValueError, KeyError) as exc:
             _emit({"type": "agent_error", "turn": turn + 1, "error": str(exc)})
             return 2

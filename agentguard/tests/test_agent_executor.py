@@ -63,7 +63,7 @@ class _FakeOllama:
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 outer.prompts.append(body["messages"][-1]["content"])
                 reply = outer.replies.pop(0) if outer.replies else {"tool": "done", "arguments": {}}
-                data = json.dumps({"message": {"content": json.dumps(reply)}}).encode()
+                data = json.dumps({"message": {"content": reply if isinstance(reply, str) else json.dumps(reply)}}).encode()
                 self.send_response(200)
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
@@ -150,3 +150,35 @@ def test_run_shell_and_script_args_are_validated(agent_env):
         agent_executor._validate_arguments("run_python", {"script": str(skill / "greet.py"), "args": ["x"] * 20})
     with pytest.raises(ValueError):
         agent_executor._validate_arguments("run_python", {"script": "/etc/passwd"})
+
+
+def test_agent_retries_a_malformed_reply_with_feedback_instead_of_giving_up(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    fake = _FakeOllama([
+        "I will now run the script",   # not JSON at all
+        {"name": "run_python", "parameters": {"script": str(skill / "greet.py"), "args": "Grace"}},  # other spellings, string args
+        {"tool": "done", "arguments": {}},
+    ])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    events = _events(tmp)
+    assert [e["type"] for e in events].count("agent_error") == 1
+    runs = [e for e in events if e.get("tool") == "run_python"]
+    assert runs and "hello Grace" in runs[0]["output"]
+    assert "I will now run the script" in fake.prompts[1]   # the model was shown its own bad reply and told how to fix it
+
+
+def test_agent_gives_up_after_three_malformed_replies_in_a_row(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    import sandbox.agent_executor as ae
+
+    def action(endpoint, model, prompt):
+        raise ae.BadAction("the reply was not valid JSON", "nope")
+
+    monkeypatch.setattr(ae, "_action", action)
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
+    assert ae.main() == 2
+    assert [e["type"] for e in _events(tmp)].count("agent_error") == 3

@@ -55,9 +55,15 @@ def build_verdict(payload: dict[str, Any]) -> dict[str, Any]:
                     "recommendation": "Do not install or run this skill.", "evidence": evidence, "gaps": gaps}
         # A single static engine's CRITICAL is a strong signal but uncorroborated (external scanners are noisy
         # on benign skills), so it is reported as high risk with the reason spelled out, never hidden.
-        return {"label": "high_risk", "headline": "HIGH RISK - CRITICAL from one engine",
-                "reason": f"Only {critical_tools[0]} rated a finding CRITICAL; no second engine or runtime proof corroborates it.",
-                "recommendation": "Review the CRITICAL finding and run a Static + dynamic scan to confirm or refute it.",
+        ran_sandbox = dynamic_status == "complete"
+        reason = f"Only {critical_tools[0]} rated a finding CRITICAL; no second engine or runtime proof corroborates it."
+        if ran_sandbox:
+            reason = (f"Only {critical_tools[0]} rated a finding CRITICAL. The sandbox ran but did not prove exfiltration"
+                      + (f"; it did record {len(dynamic_hits)} runtime finding(s) (see Runtime findings)." if dynamic_hits
+                         else " and recorded no runtime findings."))
+        return {"label": "high_risk", "headline": "HIGH RISK - CRITICAL from one engine", "reason": reason,
+                "recommendation": ("Do not install this skill unless the CRITICAL finding is reviewed and explained." if ran_sandbox
+                                   else "Review the CRITICAL finding and run a Static + dynamic scan to confirm or refute it."),
                 "evidence": evidence, "gaps": gaps}
     if rank == 3:
         return {"label": "high_risk", "headline": "HIGH RISK",

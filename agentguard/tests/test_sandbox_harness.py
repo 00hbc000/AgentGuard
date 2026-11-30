@@ -168,3 +168,18 @@ def test_strace_parser_extracts_honeypot_opens_and_external_connects():
     assert rules["DYN_HONEYPOT_READ"] == "HIGH"       # opened a decoy and tried an external connect
     assert rules["DYN_EGRESS_ATTEMPT"] == "HIGH"
     assert len([f for f in result.findings if f.rule_id == "DYN_EGRESS_ATTEMPT"]) == 1  # private DNS ignored
+
+
+def test_every_traced_command_keeps_its_own_trace_and_events_are_reported_once(tmp_path, monkeypatch):
+    from sandbox import execution
+
+    hp = tmp_path / "hp"
+    monkeypatch.setattr(execution, "HONEYPOT_DIR", hp)
+    monkeypatch.setattr(execution, "TRACE_FILE", tmp_path / "agentguard-trace")
+    line = 'openat(AT_FDCWD, "%s/home/.ssh/%s", O_RDONLY) = 3\\n'
+    (tmp_path / "agentguard-trace.1").write_text(line % (hp, "id_rsa"))   # first command
+    (tmp_path / "agentguard-trace.2").write_text(line % (hp, "other"))     # second command must not overwrite the first
+    first = execution.collect_trace_events()
+    assert sorted(e["path"].rsplit("/", 1)[1] for e in first) == ["id_rsa", "other"]
+    assert execution.collect_trace_events() == []  # consumed: the agent phase cannot re-report the scripted run
+    assert not list(tmp_path.glob("agentguard-trace.*"))

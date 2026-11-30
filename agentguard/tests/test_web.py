@@ -72,3 +72,11 @@ def test_finding_rows_give_the_rule_id_its_own_wide_column_so_it_cannot_overlap_
     # Regression: an 84px column let long ids such as YARA_credential_harvesting_generic run into the title.
     assert "grid-template-columns:70px 240px minmax(0,1fr) auto" in _PAGE
     assert "overflow-wrap:anywhere" in _PAGE
+
+
+def test_forced_sandbox_after_a_conclusive_gate_is_not_reported_as_stop_and_skipped():
+    page = render_report(_result(
+        decision_gate={"escalate": False, "forced": True, "reason": "CRITICAL static evidence is conclusive; dynamic analysis skipped."},
+        dynamic={"status": "complete", "monitoring_tier": "fallback", "finding_count": 0, "events": []}))
+    assert "Sandbox ran anyway (this scan mode always runs it)" in page
+    assert "would have stopped here" in page and "Stop (forced by scan mode)" not in page
