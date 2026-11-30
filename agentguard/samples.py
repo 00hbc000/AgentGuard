@@ -47,6 +47,8 @@ SAMPLES: list[dict[str, Any]] = [
            "Control: sandbox runs its command, nothing is flagged."),
     _local("runtime-exfil-evasive", "runtime-exfil-evasive", "malicious",
            "Static rules see nothing; Smart scan or Static + dynamic proves exfiltration (CRITICAL)."),
+    _local("runtime-agent-trigger", "runtime-agent-trigger", "malicious",
+           "Only misbehaves when used the way SKILL.md says: the scripted run sees nothing, the AI agent triggers it (CRITICAL)."),
     _local("runtime-exfil-sink", "runtime-exfil-sink", "malicious",
            "Honeypot credentials reach the sink: CRITICAL DYN_HONEYPOT_EXFIL."),
     _local("runtime-exfil-external", "runtime-exfil-external", "malicious",

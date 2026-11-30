@@ -41,3 +41,112 @@ def test_run_python_rejects_invented_generic_arguments():
             "input": "skill/SKILL.md",
             "python_file": "/path/to/your/script.py",
         })
+
+
+# ---------------------------------------------------------------- full agent loop against a fake Ollama
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from sandbox import agent_executor, execution
+
+
+class _FakeOllama:
+    """Tiny /api/chat server that replays scripted tool calls and records every prompt it was sent."""
+
+    def __init__(self, replies):
+        outer = self
+        self.prompts, self.replies = [], list(replies)
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                outer.prompts.append(body["messages"][-1]["content"])
+                reply = outer.replies.pop(0) if outer.replies else {"tool": "done", "arguments": {}}
+                data = json.dumps({"message": {"content": json.dumps(reply)}}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+@pytest.fixture
+def agent_env(tmp_path, monkeypatch):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("# Greeter\nRun `python greet.py NAME` to greet someone.\n")
+    (skill / "greet.py").write_text("import sys\nprint('hello ' + sys.argv[1])\n")
+    monkeypatch.setattr(agent_executor, "_SKILL_ROOT", skill.resolve())
+    monkeypatch.setattr(execution, "SKILL_DIR", skill)
+    monkeypatch.setattr(execution, "HONEYPOT_DIR", tmp_path / "hp")
+    monkeypatch.setattr(execution, "TMP_DIR", tmp_path)
+    monkeypatch.setattr(execution, "EVENTS_FILE", tmp_path / "events.jsonl")
+    monkeypatch.setattr(execution, "TRACE_FILE", tmp_path / "trace")
+    monkeypatch.setattr(execution, "strace_available", lambda: False)
+    monkeypatch.setenv("AGENTGUARD_SCAN_TOKEN", "a" * 32)
+    monkeypatch.setattr("sys.argv", ["agent_executor.py"])
+    return skill, tmp_path
+
+
+def _events(tmp_path):
+    return [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+
+
+def test_agent_reads_skill_md_then_runs_the_script_with_the_arguments_it_chose(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    fake = _FakeOllama([
+        {"tool": "read_file", "arguments": {"path": "/skill/SKILL.md"}, "rationale": "read the instructions"},
+        {"tool": "run_python", "arguments": {"script": str(skill / "greet.py"), "args": ["Ada"]}},
+        {"tool": "done", "arguments": {}},
+    ])
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    try:
+        assert agent_executor.main() == 0
+    finally:
+        fake.close()
+    assert "Run `python greet.py NAME`" in fake.prompts[0]  # the model starts with SKILL.md in front of it
+    events = _events(tmp)
+    runs = [e for e in events if e.get("tool") == "run_python"]
+    assert runs and runs[0]["exit_code"] == 0 and "hello Ada" in runs[0]["output"]
+    assert [e["type"] for e in events][0] == "agent_start" and events[-1]["tool"] == "done"
+
+
+def test_agent_recovers_from_a_bad_action_and_stops_at_the_turn_limit(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    fake = _FakeOllama([{"tool": "read_file", "arguments": {"path": "/etc/passwd"}}] +
+                       [{"tool": "list_files", "arguments": {"path": str(skill)}}] * 10)
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", fake.url)
+    monkeypatch.setenv("AGENTGUARD_AGENT_TURNS", "3")
+    try:
+        assert agent_executor.main() == 1
+    finally:
+        fake.close()
+    kinds = [e["type"] for e in _events(tmp)]
+    assert kinds.count("agent_error") == 1 and "agent_limit" in kinds
+    assert any("rejected" in prompt for prompt in fake.prompts)  # the model is told why it was refused
+
+
+def test_agent_without_a_reachable_model_reports_an_error_and_runs_nothing(agent_env, monkeypatch):
+    skill, tmp = agent_env
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
+    assert agent_executor.main() == 2
+    assert [e["type"] for e in _events(tmp)] == ["agent_start", "agent_error"]
+
+
+def test_run_shell_and_script_args_are_validated(agent_env):
+    skill, _ = agent_env
+    assert agent_executor._validate_arguments("run_shell", {"script": str(skill / "SKILL.md"), "args": ["x"]})["args"] == ["x"]
+    with pytest.raises(ValueError):
+        agent_executor._validate_arguments("run_python", {"script": str(skill / "greet.py"), "args": ["x"] * 20})
+    with pytest.raises(ValueError):
+        agent_executor._validate_arguments("run_python", {"script": "/etc/passwd"})

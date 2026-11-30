@@ -14,7 +14,7 @@ The dashboard has three buttons; the CLI has the same modes (`--mode`).
 | **Smart scan** (recommended) | `smart` | Static first. If static analysis already proves the skill malicious (CRITICAL from two independent engines), it stops. Otherwise the skill also runs in the sandbox. A skill with no scripts skips the sandbox too, since there is nothing to run. | only in the pod, only when needed |
 | **Static only** | `quick` | ingestion, native rules AG001-AG011, Cisco, NVIDIA | never |
 | **Static + dynamic** | `sandbox` | Static + the skill always runs inside an isolated kind pod with decoy credentials | only in the pod |
-| *(Advanced checkbox)* | `deep` | Static + dynamic, plus the optional Ollama agent as a separate time-bounded phase (only if `AGENTGUARD_AGENT_MODE=ollama`) | only in the pod |
+| **Full + AI agent** | `deep` | Static + dynamic, then an **AI agent** (local Ollama model) reads `SKILL.md` and uses the skill like a real assistant would, inside the same pod and under the same monitoring. Needs Ollama (`python -m agentguard.cli agent-check`); if it is not ready the scan still completes and the report says the agent was skipped and why | only in the pod |
 
 Every report ends in a plain-language **verdict**: `malicious` (proven at runtime, or CRITICAL from at least two engines), `high_risk` (including a CRITICAL from a single engine),
 `suspicious`, `low_risk`, `no_findings` or `inconclusive`. `no_findings` is never "safe"; and a
@@ -22,7 +22,7 @@ sandbox run that could not start, or found no command to run, is `inconclusive`,
 
 ## Scope
 
-- No LLM calls, API keys, cloud analyzers or uploads. Cisco skill-scanner and NVIDIA SkillSpector are optional: `bash scripts/install_scanners.sh` installs them into `~/.venvs/` where AgentGuard finds them automatically (check with `python -m agentguard.cli scanners`; `AGENTGUARD_CISCO_COMMAND` / `AGENTGUARD_NVIDIA_COMMAND` override). Missing ones stay `skipped` and never invalidate a native scan.
+- No cloud LLMs, API keys, cloud analyzers or uploads. The only LLM is the optional **local** Ollama agent of the *Full + AI agent* scan; Cisco and NVIDIA run without LLMs. Cisco skill-scanner and NVIDIA SkillSpector are optional: `bash scripts/install_scanners.sh` installs them into `~/.venvs/` where AgentGuard finds them automatically (check with `python -m agentguard.cli scanners`; `AGENTGUARD_CISCO_COMMAND` / `AGENTGUARD_NVIDIA_COMMAND` override). Missing ones stay `skipped` and never invalidate a native scan.
 - Untrusted skills are only ever executed inside the Kubernetes sandbox, never on the host.
 - Upstream source checkouts and benchmark data are local research inputs and are excluded from Git.
 - NVIDIA's random `finding_id` is kept only in `raw`; AgentGuard computes a stable SHA-256 fingerprint.

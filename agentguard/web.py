@@ -49,7 +49,7 @@ table{width:100%;border-collapse:collapse;background:var(--panel);border:1px sol
 
 .panel.step{margin-top:18px}.panel.step h3{display:flex;align-items:center;gap:10px}.step-n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--teal);color:#fff;font:800 14px ui-sans-serif,sans-serif}
 .urlrow{display:flex;gap:10px}.urlrow input{flex:1;font-size:16px;padding:13px}.small{font-size:12.5px}.panel.step select{max-width:100%;flex:1 1 320px}
-.actions{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:12px}.act{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;padding:16px 18px;border-radius:12px;font-size:18px;line-height:1.2}
+.actions{display:grid;grid-template-columns:1.3fr 1fr 1fr 1.1fr;gap:12px}.act{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;padding:16px 18px;border-radius:12px;font-size:18px;line-height:1.2}
 .act small{font-weight:500;font-size:12.5px;line-height:1.35}.act.primary small{color:#d8efe9}.act.ghost small{color:var(--muted)}.act.ghost:hover:not(:disabled){background:#eaf5f1}
 details.adv{margin-top:14px;font-size:13px}details.adv summary{color:var(--muted);font-weight:700}details.adv label{display:block;margin-top:8px}
 details.sys{margin:14px 0 0;font-size:13px}details.sys summary{color:var(--ink);font-weight:700}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}.dot.ok{background:var(--green)}.dot.bad{background:var(--orange)}
@@ -70,9 +70,9 @@ function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;",
 async function api(path,opts){const r=await fetch(path,opts);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){throw new Error("HTTP "+r.status+" instead of JSON: "+t.slice(0,200))}if(!r.ok)throw new Error(j.error||("HTTP "+r.status));return j}
 const JSON_POST=(body)=>({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
 function pill(v){return v?'<span class="pill '+esc(v)+'">'+esc(String(v).replace("_"," "))+'</span>':'<span class="muted">-</span>'}
-const MODE_NAMES={quick:"Static only",smart:"Smart scan",sandbox:"Static + dynamic",deep:"Static + dynamic + agent"};
+const MODE_NAMES={quick:"Static only",smart:"Smart scan",sandbox:"Static + dynamic",deep:"Full: static + dynamic + AI agent"};
 function modeName(m){return MODE_NAMES[m]||m}
-function modeOf(btn){let m=btn.dataset.mode;const a=$("#agent");if(m=="sandbox"&&a&&a.checked){m="deep"}return m}
+function modeOf(btn){return btn.dataset.mode}
 function fillSampleSelect(sel,list){const groups={};list.forEach(s=>{(groups[s.group]=groups[s.group]||[]).push(s)});
  const rank=g=>g.indexOf("Local")==0?0:g.indexOf("MalSkillBench")==0?1:g.indexOf("static scan only")>0?3:g.indexOf("Benign")==0?4:2;
  let out='<option value="">Choose a recommended skill...</option>';
@@ -83,7 +83,8 @@ async function health(){try{const h=await api("/api/health");const chip=(n,ok)=>
  const scn=(h.cisco_configured?1:0)+(h.nvidia_configured?1:0);
  $("#sys-summary").innerHTML='<span class="dot '+(scn==2?'ok':'bad')+'"></span>Static engines '+(1+scn)+'/3 &nbsp;&middot;&nbsp; <span class="dot '+(h.sandbox_ready?'ok':'bad')+'"></span>Sandbox '+(h.sandbox_ready?'ready':'not ready')+' <span class="muted small">(details)</span>';
  $("#health").innerHTML=chip("docker",h.tools.docker)+chip("kind",h.tools.kind)+chip("kubectl",h.tools.kubectl)+chip("cluster",h.cluster)+chip("sandbox image",h.images)+chip("Cisco scanner",h.cisco_configured)+chip("NVIDIA scanner",h.nvidia_configured)+'<span class="tool">monitoring: '+esc(h.monitoring_tier)+'</span>';
- const a=$("#agent");if(a){a.disabled=!h.agent_mode}
+ const ag=h.agent||{};const fb=$("#agent-btn");if(fb){fb.disabled=false;$("#agent-note").textContent=ag.ready?("AI agent ready: "+ag.model):("Not ready: "+(ag.problem||"Ollama unavailable"))}
+  $("#health").innerHTML+='<span class="tool '+(ag.ready?'on':'off')+'">AI agent (Ollama): '+(ag.ready?'ready':'not ready')+'</span>';
  $("#sandbox-note").innerHTML=h.sandbox_ready?"":'<div class="warn"><strong>The sandbox is not ready on this machine:</strong> '+esc(h.sandbox_problem)+' Static only still works; Smart scan works until it needs the sandbox. See docs/KALI-QUICKSTART.md.</div>'}catch(e){}}
 """
 
@@ -114,10 +115,10 @@ _ACTIONS = (
     "<button class='act ghost' type='button' data-mode='quick'>Static only"
     "<small>Native rules + Cisco + NVIDIA. The skill is never executed.</small></button>"
     "<button class='act ghost' type='button' data-mode='sandbox'>Static + dynamic"
-    "<small>Always runs the skill in the locked-down Kubernetes sandbox too.</small></button></div>"
-    "<details class='adv'><summary>Advanced</summary>"
-    "<label><input type='checkbox' id='agent' disabled> Let a local Ollama agent drive the skill "
-    "(applies to Static + dynamic; needs <code>AGENTGUARD_AGENT_MODE=ollama</code> on the server)</label></details>"
+    "<small>Always runs the skill in the locked-down Kubernetes sandbox too (scripted harness).</small></button>"
+    "<button class='act ghost' type='button' id='agent-btn' data-mode='deep'>Full + AI agent"
+    "<small>Static + sandbox, then an AI agent (local Ollama) reads SKILL.md and uses the skill like a real assistant. "
+    "<span id='agent-note'>Checking Ollama...</span></small></button></div>"
 )
 
 _SYSTEM = "<details class='sys' id='sys'><summary id='sys-summary'>Checking this machine...</summary><div class='chips' id='health'></div></details><div id='sandbox-note'></div>"
@@ -273,11 +274,24 @@ def readiness() -> dict:
         "cisco_configured": scanner_info["cisco"]["available"],
         "nvidia_configured": scanner_info["nvidia"]["available"],
         "scanners": scanner_info,
-        "agent_mode": os.environ.get("AGENTGUARD_AGENT_MODE", "").strip().lower() == "ollama",
+        "agent": _agent_health(),
         "monitoring_tier": os.environ.get("AGENTGUARD_MONITORING_TIER", "fallback"),
     }
     _HEALTH_CACHE.update(time=now, value=value)
     return value
+
+
+def _agent_health() -> dict:
+    try:
+        from .dynamic import runner
+
+        url, _cidr, model = runner.ollama_settings()
+        status = runner.ollama_status(url, model)
+        model = status["model"]
+    except Exception as exc:  # health must never fail the page
+        return {"ready": False, "model": "", "url": None, "problem": str(exc)}
+    return {"ready": status["reachable"] and status["model_present"], "model": model, "url": url,
+            "problem": status["problem"]}
 
 
 def _resolve_source(raw: str) -> tuple[str, str | None]:

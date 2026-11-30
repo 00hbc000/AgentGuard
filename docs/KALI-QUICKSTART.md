@@ -9,7 +9,7 @@ AgentGuard scans an AI agent skill in two stages:
 | **Part 1** | **Static** (nothing is executed) | AgentGuard native rules AG001-AG011 **+ Cisco skill-scanner + NVIDIA SkillSpector** | no |
 | **Part 2** | **Dynamic** (the skill runs in a locked-down kind pod with honeypots) | scripted harness, runtime guard, sink, canary tokens, optional Tetragon | yes |
 
-Scan buttons: **Static only** = Part 1 only. **Static + dynamic** = Part 1 + Part 2 (always). **Smart scan** = Part 1, then Part 2 only if Part 1 is not already conclusive (CRITICAL from two independent engines). The *Advanced* checkbox adds an optional Ollama agent (off unless you opt in, see 2.6). CLI names: `quick`, `smart`, `sandbox`, `deep`.
+Scan buttons: **Static only** = Part 1 only. **Static + dynamic** = Part 1 + Part 2 (always). **Smart scan** = Part 1, then Part 2 only if Part 1 is not already conclusive (CRITICAL from two independent engines). **Full + AI agent** (`deep`) adds an LLM agent that uses the skill like a real assistant would (needs local Ollama, see 2.6). CLI names: `quick`, `smart`, `sandbox`, `deep`.
 
 > **What was tested where.** Everything in Part 1 was run end to end in the development sandbox (CLI and dashboard,
 > real Cisco 2.3.2 and real NVIDIA SkillSpector 2.12.0, live public malicious skills). The Python side of Part 2
@@ -29,8 +29,8 @@ git pull --ff-only                  # fast-forward to the latest commit
 git log --oneline -3
 ```
 
-**Remove the Ollama variables from your shell.** An earlier handoff told you to export them. Current code ignores them
-outside Deep mode, but a clean shell avoids confusion:
+**Remove the Ollama variables from your shell.** An earlier handoff told you to export them. The Ollama address, CIDR and model are
+now detected automatically; exporting the variables only overrides that, so a clean shell avoids confusion:
 
 ```bash
 unset AGENTGUARD_AGENT_MODE AGENTGUARD_OLLAMA_URL AGENTGUARD_OLLAMA_CIDR AGENTGUARD_OLLAMA_MODEL
@@ -228,19 +228,32 @@ Restart the dashboard in the same shell (it must be the shell without the Ollama
 4. Press **Cancel** during a sandbox scan: the pod disappears (`kubectl -n agentguard-sandbox get pods`).
 5. History tab: every run, with JSON and HTML downloads. Stop and restart the dashboard: history survives (`runs/web/`).
 
-## 2.6 The optional Ollama agent (Advanced checkbox, CLI `--mode deep`)
+## 2.6 The AI agent (button **Full + AI agent**, CLI `--mode deep`)
 
-Deep = the Static + dynamic scan above **plus** an LLM agent that explores the skill after the scripted run. It is off unless you opt in
-before starting the dashboard:
+The scripted harness runs the commands it finds. The **agent** is an LLM (a local Ollama model, nothing leaves your machine) that gets `SKILL.md` and
+the file list, then acts like an assistant that was asked to use the skill: it reads files, runs `python`/`bash` scripts from `/skill` with arguments it chooses,
+and stops with `done` (max 8 turns, 30 s per command, `AGENTGUARD_AGENT_TIMEOUT` overall, default 180 s). Everything it runs goes through the same strace,
+honeypots, canaries and sink as the scripted run, and every action is a line in the report (*Agent actions*).
+
+One-time setup on Kali (Ollama must listen on all interfaces so the pod can reach it through the kind gateway):
 
 ```bash
-export AGENTGUARD_AGENT_MODE=ollama AGENTGUARD_OLLAMA_URL=http://172.19.0.1:11434 \
-       AGENTGUARD_OLLAMA_CIDR=172.19.0.1/32 AGENTGUARD_OLLAMA_MODEL=qwen2.5:1.5b
+curl -fsSL https://ollama.com/install.sh | sh              # skip if `ollama` already works
+sudo systemctl edit ollama   # add under [Service]:  Environment="OLLAMA_HOST=0.0.0.0"   then:  sudo systemctl restart ollama
+ollama pull qwen2.5:7b                                       # or qwen2.5:3b / llama3.1:8b; the first installed one is used
+python -m agentguard.cli agent-check                         # must say READY
 ```
 
-Rules: it never replaces the scripted harness; it only runs when the Advanced checkbox is ticked (Deep mode); it is time-bounded (`AGENTGUARD_AGENT_TIMEOUT`, default
-180 s); and if Ollama is unreachable the scan still completes, with `agent_errors` in the coverage and `mode: scripted+ollama_agent`.
-Without the checkbox the variables are ignored entirely. Unset them again when you are done.
+The address (kind docker gateway, usually `172.19.0.1:11434`), the egress NetworkPolicy and the model are detected automatically. Override with
+`AGENTGUARD_OLLAMA_URL`, `AGENTGUARD_OLLAMA_CIDR`, `AGENTGUARD_OLLAMA_MODEL`. The pod may reach that one address and port only.
+If Ollama is not ready the scan still completes with the scripted result and the report states that the agent was skipped and why.
+
+Test it: scan `sample:runtime-agent-trigger` with **Static + dynamic** (the scripted run only prints a usage line: no runtime finding) and again with
+**Full + AI agent** (the agent reads SKILL.md, runs `notes.py sync`, the canary reaches the sink: CRITICAL). This depends on the model; a small model may fail to do it,
+in which case *Agent actions* shows what it did instead. That is not verified in development (no Ollama there); see the next paragraph.
+
+Verified in development: the agent loop against a fake Ollama server (`agentguard/tests/test_agent_executor.py`) and the full runner with a fake `kubectl` plus a fake
+Ollama (`test_agent_triggers_what_the_scripted_harness_cannot_through_the_full_runner`). **Not yet verified against a real model on the Kali cluster.**
 
 ## 2.7 Known limits
 

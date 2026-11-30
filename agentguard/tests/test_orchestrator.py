@@ -101,7 +101,7 @@ def _spy_sandbox(monkeypatch):
 
     calls = []
 
-    def fake_run(root, progress=None, deep=False):
+    def fake_run(root, progress=None, agent=False, deep=False):
         calls.append(root)
         return collect_events([], monitoring_tier="fallback")
 

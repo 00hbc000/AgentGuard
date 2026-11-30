@@ -257,7 +257,7 @@ def scan(source: str, *, workspace_base: Path | None = None, include_external: b
             say("sandbox", "Starting Kubernetes sandbox verification")
             try:
                 dynamic_result = run_dynamic(root, progress=lambda message: say("sandbox", message),
-                                           deep=scan_mode == "deep")
+                                           agent=scan_mode == "deep")
                 findings.extend(dynamic_result.findings)
                 dynamic_payload = dynamic_result.to_dict()
                 if dynamic_result.status == "error":

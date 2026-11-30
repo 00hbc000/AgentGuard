@@ -33,7 +33,7 @@ slower, but it can *prove* misbehaviour.
  report (JSON + HTML) in the dashboard, with History, batch scanning and downloads
 ```
 
-**Scan buttons:** *Static only* = stages 0-1. *Static + dynamic* = 0-4. *Smart scan* = static first; the sandbox runs only if static is not already conclusive (CRITICAL from two independent engines) and the skill has scripts. An *Advanced* checkbox adds an optional Ollama LLM agent (off by default).
+**Scan buttons:** *Static only* = stages 0-1. *Static + dynamic* = 0-4. *Smart scan* = static first; the sandbox runs only if static is not already conclusive (CRITICAL from two independent engines) and the skill has scripts. *Full + AI agent* = 0-4 plus an LLM agent (local Ollama) that reads SKILL.md and uses the skill like a real assistant would.
 
 ## 3. Every tool, and why it is there
 
@@ -55,7 +55,7 @@ slower, but it can *prove* misbehaviour.
 | **Runtime guard** (`sandbox/guard/sitecustomize.py`) | Python *audit hook* | records file reads, DNS, connects, HTTP requests, process spawns, `exec`/`compile` inside the skill |
 | **strace** | Linux syscall tracer | sees file/network syscalls of non-Python code too |
 | **Tetragon** (Cilium) | eBPF kernel-level observability | independent, kernel-side process/network/file events for the pod ("monitoring tier: tetragon") |
-| **Ollama** (optional) | local LLM server | Advanced checkbox only: an agent explores the skill after the scripted run |
+| **Ollama** (optional) | local LLM server | *Full + AI agent* scan: the agent reads SKILL.md and runs the skill's scripts (with arguments it chooses) inside the pod |
 | **Dashboard** (`web.py`, stdlib HTTP server + vanilla JS) | web UI | Smart / static-only / static + dynamic scans, live stage timeline, cancel, History, Batch, report download |
 | **JobStore** (`jobs.py`) | disk-backed job queue | durable jobs/batches, one sandbox scan at a time, survives restarts |
 | **pytest** | test framework | 117 automated tests, including a fake-`kubectl` test of the whole runner |
@@ -96,6 +96,10 @@ and the **NetworkPolicy**. Two images are built by Docker and loaded into kind: 
 6. **Execute the skill** (`--phase execute`, the deterministic **scripted harness**, no LLM): it discovers commands from `SKILL.md`/`README.md` usage lines
    (python/bash/node + script inside the skill) and falls back to scripts it finds; fills arguments with generated sample files; runs each command with
    a timeout, the decoy `HOME`, the canary environment, the Python audit guard loaded automatically (via `PYTHONPATH`/`sitecustomize`), and `strace`.
+6b. **AI agent** (only in *Full + AI agent*, `--phase agent`, `sandbox/agent_executor.py`): a loop of at most 8 turns against a local Ollama model. It is given SKILL.md and the file
+   list, and answers each turn with one JSON tool call: `list_files`, `read_file`, `run_python`, `run_shell` (script path plus arguments) or `done`. Paths are confined to
+   `/skill`, arguments are length-checked, and every script it runs goes through the same decoy HOME, canaries, guard and strace as step 6. A refused or invalid action is
+   explained back to the model. The pod can reach the Ollama host on one port only (an extra NetworkPolicy); everything else stays blocked.
 7. **Collect evidence from four independent sources:**
    - **Sink log** (`kubectl logs`): every request that actually left the pod; the sink scans path, headers and body for canaries, also in
      URL-encoded, base64, urlsafe-base64, hex and double-wrapped forms. **This is the authoritative proof.**
@@ -121,8 +125,9 @@ and the **NetworkPolicy**. Two images are built by Docker and loaded into kind: 
 - *Proof, not heuristics:* the per-scan token means a match cannot be a coincidence or leftover from another scan.
 - *Defence in depth:* network policy blocks, guard + strace + Tetragon observe, sink proves. Different layers fail differently.
 - *Honest reporting:* `no_findings` is never called "safe"; gaps (no entrypoint, sandbox failed, gate skipped) are listed in the verdict.
-- *Deterministic by default:* no LLM, no API keys, same result each run. The Advanced checkbox adds an optional Ollama agent after the scripted run,
-  time-bounded, and its failure cannot fail the scan.
+- *Two ways to run the skill in the sandbox:* the deterministic scripted harness (no LLM, same result each run) and the **AI agent** (*Full + AI agent*): a local
+  Ollama model reads SKILL.md and drives the skill like a real assistant. The agent runs after the scripted run, is time-bounded, and its failure cannot fail the scan.
+  No cloud LLM and no API keys anywhere.
 
 ## 6. Evidence from our own runs
 

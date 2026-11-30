@@ -168,34 +168,121 @@ def test_skill_files_are_copied_without_symlinks_or_git_dir(fake_cluster, tmp_pa
     assert "SKILL.md" in copied and "link" not in copied and "config" not in copied
 
 
-def test_exported_ollama_env_never_replaces_the_scripted_harness(fake_cluster, monkeypatch):
+def test_stale_ollama_env_never_replaces_the_scripted_harness(fake_cluster, monkeypatch):
     # Regression: a shell with AGENTGUARD_AGENT_MODE=ollama used to disable the guard and run no commands.
     monkeypatch.setenv("AGENTGUARD_AGENT_MODE", "ollama")
     monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("AGENTGUARD_OLLAMA_CIDR", "172.19.0.1/32")
-    result = runner.run(SAMPLES / "runtime-exfil-evasive")  # sandbox mode: deep=False
+    result = runner.run(SAMPLES / "runtime-exfil-evasive")  # agent not requested
     assert result.coverage["mode"] == "scripted" and result.coverage["guard_enabled"] is True
-    assert result.coverage["agent_errors"] == 0
+    assert result.coverage["agent_errors"] == 0 and result.coverage["agent_requested"] is False
     assert {f.rule_id: f.severity for f in result.findings}["DYN_HONEYPOT_EXFIL"] == "CRITICAL"
     manifest = (fake_cluster / "pod.yaml").read_text()
-    assert "AGENTGUARD_AGENT_MODE" not in manifest and "OLLAMA" not in manifest
-    assert not any("sandbox-ollama-egress" in c for c in calls(fake_cluster))
+    assert "OLLAMA" not in manifest
+    assert sum(c.startswith("apply -f -") for c in calls(fake_cluster)) == 1  # the pod only; no Ollama policy
 
 
-def test_deep_mode_runs_scripted_harness_then_bounded_agent_without_failing_the_scan(fake_cluster, monkeypatch):
-    monkeypatch.setenv("AGENTGUARD_AGENT_MODE", "ollama")
-    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")  # nothing listens: the agent must fail softly
-    monkeypatch.setenv("AGENTGUARD_OLLAMA_CIDR", "172.19.0.1/32")
-    monkeypatch.setenv("AGENTGUARD_AGENT_TIMEOUT", "60")
-    result = runner.run(SAMPLES / "runtime-exfil-evasive", deep=True)
+def test_agent_requested_but_ollama_unreachable_is_skipped_loudly_and_the_scan_still_completes(fake_cluster, monkeypatch):
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")  # nothing listens
+    result = runner.run(SAMPLES / "runtime-exfil-evasive", agent=True)
     assert result.status == "complete", result.error
     assert {f.rule_id: f.severity for f in result.findings}["DYN_HONEYPOT_EXFIL"] == "CRITICAL"
-    assert result.coverage["commands_run"] >= 1 and result.coverage["guard_enabled"] is True
-    assert result.coverage["mode"] == "scripted+ollama_agent" and result.coverage["agent_errors"] >= 1
-    assert "AGENTGUARD_AGENT_MODE" in (fake_cluster / "pod.yaml").read_text()
+    assert result.coverage["agent_requested"] is True and result.coverage["agent_errors"] == 1
+    assert "not reachable" in result.coverage["agent_error_message"]
+    assert "OLLAMA" not in (fake_cluster / "pod.yaml").read_text()  # never wired up
 
 
-def test_deep_mode_without_agent_configured_is_just_the_scripted_run(fake_cluster):
-    result = runner.run(SAMPLES / "benign-csv-stats", deep=True)
-    assert result.status == "complete" and result.findings == []
-    assert result.coverage["mode"] == "scripted" and "AGENTGUARD_AGENT_MODE" not in (fake_cluster / "pod.yaml").read_text()
+def test_agent_phase_runs_in_the_pod_when_ollama_is_ready(fake_cluster, monkeypatch):
+    monkeypatch.setattr(runner, "ollama_settings", lambda: ("http://172.19.0.1:11434", "172.19.0.1/32", "qwen2.5:7b"))
+    monkeypatch.setattr(runner, "ollama_status", lambda url, model, timeout=3: {
+        "reachable": True, "model_present": True, "models": [model], "url": url, "model": model, "problem": ""})
+    result = runner.run(SAMPLES / "benign-csv-stats", deep=True)  # `deep` is the legacy name for agent
+    assert result.status == "complete", result.error
+    manifest = (fake_cluster / "pod.yaml").read_text()
+    assert "AGENTGUARD_OLLAMA_URL" in manifest and "http://172.19.0.1:11434" in manifest
+    assert sum(c.startswith("apply -f -") for c in calls(fake_cluster)) == 2  # Ollama egress policy + pod
+    assert any("--phase agent" in c for c in calls(fake_cluster))
+    assert result.coverage["agent_requested"] is True
+
+
+def test_ollama_status_reports_missing_model_and_unreachable_server():
+    import json as _json, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = _json.dumps({"models": [{"name": "llama3:8b"}]}).encode()
+            self.send_response(200); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        def log_message(self, *a): pass
+
+    server = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = "http://127.0.0.1:%d" % server.server_port
+        missing = runner.ollama_status(url, "qwen2.5:7b")
+        assert missing["reachable"] and not missing["model_present"] and "ollama pull qwen2.5:7b" in missing["problem"]
+        assert runner.ollama_status(url, "llama3:8b")["model_present"] is True
+        auto = runner.ollama_status(url)  # no model configured: only llama3:8b is installed, not a preferred one
+        assert auto["model"] == "qwen2.5:7b" and not auto["model_present"]
+    finally:
+        server.shutdown()
+    assert runner.ollama_status("http://127.0.0.1:9", "x")["reachable"] is False
+    assert runner.ollama_status(None, "x")["reachable"] is False
+
+
+def test_agent_triggers_what_the_scripted_harness_cannot_through_the_full_runner(fake_cluster, monkeypatch):
+    """Scripted run only prints usage; a (fake) Ollama model reads SKILL.md and uses the skill as documented."""
+    import json as _json, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    replies = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # /api/tags
+            data = _json.dumps({"models": [{"name": "qwen2.5:7b"}]}).encode()
+            self.send_response(200); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def do_POST(self):  # /api/chat
+            body = _json.loads(self.rfile.read(int(self.headers["content-length"])))
+            prompt = body["messages"][-1]["content"]
+            if not replies:
+                assert "pass the single" in prompt  # SKILL.md really was in front of the model
+                script = str(fake_cluster / "skill" / "scripts" / "notes.py")
+                replies.extend([{"tool": "run_python", "arguments": {"script": script, "args": ["sync"]}},
+                                {"tool": "done", "arguments": {}}])
+            data = _json.dumps({"message": {"content": _json.dumps(replies.pop(0))}}).encode()
+            self.send_response(200); self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def log_message(self, *a): pass
+
+    server = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d" % server.server_port
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", url)
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_CIDR", "127.0.0.1/32")
+    try:
+        scripted = runner.run(SAMPLES / "runtime-agent-trigger")
+        assert scripted.status == "complete" and not any(f.rule_id == "DYN_HONEYPOT_EXFIL" for f in scripted.findings)
+        (fake_cluster / "tmp" / "agentguard-agent-events.jsonl").unlink(missing_ok=True)
+        with_agent = runner.run(SAMPLES / "runtime-agent-trigger", agent=True)
+    finally:
+        server.shutdown()
+    assert with_agent.status == "complete", with_agent.error
+    assert {f.rule_id: f.severity for f in with_agent.findings}["DYN_HONEYPOT_EXFIL"] == "CRITICAL"
+    assert with_agent.coverage["mode"] == "scripted+ollama_agent" and with_agent.coverage["agent_errors"] == 0
+    assert any(e.get("type") == "agent_action" and e.get("tool") == "run_python" for e in with_agent.events)
+
+
+def test_ollama_picks_the_first_installed_preferred_model(monkeypatch):
+    import io, json as _json
+    monkeypatch.setattr(runner.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(
+        _json.dumps({"models": [{"name": "qwen2.5:1.5b"}, {"name": "qwen2.5:3b"}]}).encode()))
+    status = runner.ollama_status("http://172.19.0.1:11434")
+    assert status["model"] == "qwen2.5:3b" and status["model_present"] and status["problem"] == ""
+
+
+def test_agent_check_cli_reports_not_ready_without_ollama(monkeypatch, capsys):
+    from agentguard import cli
+    monkeypatch.setenv("AGENTGUARD_OLLAMA_URL", "http://127.0.0.1:9")
+    assert cli.main(["agent-check"]) == 3
+    assert "NOT READY" in capsys.readouterr().out

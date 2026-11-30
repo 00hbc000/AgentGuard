@@ -46,7 +46,7 @@ If asked about accuracy, the measured static-only result is 20 of 20 malicious s
 - *How do you know it is exfiltration?* Canary tokens unique per scan, seen in the sink's log (and in base64/hex/url forms).
 - *Limits?* Python-only runtime guard (strace covers the rest), DNS is allowed, prose-only attacks need LLM review, a skill that detects the sandbox can pass.
 - *Did you only test your own samples?* The five controlled samples are ours. We also picked 12 public MalSkillBench skills (real reverse shells, credential theft, downloaders) by reading their code; `python scripts/eval_public_dynamic.py` runs them in the sandbox and reports what each engine saw. Quote only the results you have actually run; do not run the full script live (10-20 minutes).
-- *What is the Advanced checkbox?* An optional local Ollama agent for Static + dynamic; off by default and never replaces the scripted run.
+- *What is the Full + AI agent button?* Static + dynamic, then a local Ollama LLM agent reads SKILL.md and uses the skill like a real assistant would, inside the same monitored pod. Check Ollama first with `python -m agentguard.cli agent-check`. It adds coverage (`runtime-agent-trigger` only misbehaves when used as documented); it does not replace the scripted run.
 - *What does Smart scan decide?* If static analysis already gives CRITICAL from two independent engines it stops (conclusive). Otherwise it also runs the sandbox. A skill with no scripts has nothing to run.
 
 ## If something goes wrong on the day

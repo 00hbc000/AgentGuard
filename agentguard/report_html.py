@@ -15,13 +15,15 @@ _VERDICT_CLASS = {"malicious": "critical", "high_risk": "high", "suspicious": "m
                   "inconclusive": "info", "no_findings": "low", "low_risk": "low"}
 ENGINE_NAMES = {"agentguard": "Native rules", "cisco": "Cisco", "nvidia": "NVIDIA", "agentguard_sandbox": "Sandbox"}
 MODE_NAMES = {"quick": "Static only", "smart": "Smart scan", "sandbox": "Static + dynamic",
-              "deep": "Static + dynamic + agent"}
+              "deep": "Full: static + dynamic + AI agent"}
 _RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
 _MONITOR_LABELS = {"sink": "Controlled sink", "guard": "Python runtime guard", "strace": "strace syscall trace",
                    "tetragon": "Tetragon (eBPF)", "agent": "LLM agent"}
 _COVERAGE_LABELS = {"commands_run": "Commands run", "entrypoint_found": "Entrypoint found",
                     "no_entrypoint": "No runnable entrypoint", "trace_available": "strace available",
-                    "guard_enabled": "Runtime guard enabled"}
+                    "guard_enabled": "Runtime guard enabled", "agent_requested": "AI agent requested",
+                    "agent_actions": "AI agent actions", "agent_errors": "AI agent errors",
+                    "agent_error_message": "AI agent problem"}
 
 
 def esc(value: object) -> str:
