@@ -21,7 +21,9 @@ def agent_notes(payload: dict[str, Any]) -> list[str]:
     if errors:
         return [f"The AI agent ({model}) made {actions} tool call(s) and had {errors} problem(s): "
                 f"{coverage.get('agent_error_message') or 'see Agent events'}"]
-    return [f"The AI agent ({model}) made {actions} tool call(s) inside the sandbox."]
+    if not actions:
+        return [f"The AI agent ({model}) read the skill and finished without running anything."]
+    return [f"The AI agent ({model}) made {actions} tool call(s) inside the sandbox, then finished."]
 
 
 def build_verdict(payload: dict[str, Any]) -> dict[str, Any]:

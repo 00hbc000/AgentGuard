@@ -112,6 +112,8 @@ def test_report_tells_the_user_what_the_ai_agent_did_or_why_it_could_not():
     assert "could not use the skill" in agent_notes(failed)[0] and "qwen2.5:1.5b" in agent_notes(failed)[0]
     worked = {"dynamic": {"coverage": {"agent_requested": True, "agent_actions": 3, "agent_errors": 0, "agent_model": "m"}}}
     assert "made 3 tool call(s)" in agent_notes(worked)[0]
+    idle = {"dynamic": {"coverage": {"agent_requested": True, "agent_actions": 0, "agent_errors": 0, "agent_model": "m"}}}
+    assert "finished without running anything" in agent_notes(idle)[0]
     skipped = {"dynamic": {"coverage": {"agent_skipped": "Ollama is not reachable at x."}}}
     assert agent_notes(skipped)[0].startswith("The AI agent was skipped: Ollama is not reachable at x.")
     assert agent_notes({"dynamic": {"coverage": {}}}) == [] and agent_notes({}) == []
